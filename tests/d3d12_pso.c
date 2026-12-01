@@ -5478,3 +5478,1408 @@ void test_unusual_builtin_stage_io_dxil(void)
     test_unusual_builtin_stage_io(true);
 }
 
+
+void test_partial_graphics_program_creation(void)
+{
+    D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION ps_rs_colored_association, ps_rs_textured_association;
+    D3D12_PRERASTERIZATION_SHADERS_PARTIAL_PROGRAM_FIELDS_DESC vs_fields_desc;
+    D3D12_PARTIAL_GRAPHICS_PROGRAM_DESC ps_pso_desc[2], vs_pso_desc;
+    D3D12_STATE_OBJECT_CONFIG executable_config, collection_config;
+    D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_desc;
+    D3D12_GLOBAL_ROOT_SIGNATURE rs_colored_desc, rs_textured_desc;
+    D3D12_FEATURE_DATA_PARTIAL_GRAPHICS_PROGRAMS gpl_features;
+    D3D12_EXISTING_COLLECTION_DESC existing_ps, existing_vs;
+    ID3D12StateObject *ps_collection, *vs_collections[2];
+    D3D12_DXIL_LIBRARY_DESC ps_lib_desc[2], vs_lib_desc;
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE primitive_topology;
+    const D3D12_STATE_SUBOBJECT *subobject_refs[32];
+    ID3D12StateObject *executable, *executable_add;
+    D3D12_INPUT_ELEMENT_DESC input_elements[1];
+    D3D12_STATE_OBJECT_DESC state_object_desc;
+    UINT subobject_count, subobject_ref_count;
+    D3D12_DESCRIPTOR_RANGE rs_descriptors[2];
+    D3D12_GENERIC_PROGRAM_DESC program_desc;
+    struct test_context_desc context_desc;
+    D3D12_INPUT_LAYOUT_DESC input_layout;
+    D3D12_STATE_SUBOBJECT subobjects[16];
+    D3D12_EXPORT_DESC ps_export_desc[2];
+    D3D12_ROOT_SIGNATURE_DESC rs_desc;
+    D3D12_STATE_SUBOBJECT *subobject;
+    D3D12_RT_FORMAT_ARRAY rt_formats;
+    D3D12_ROOT_PARAMETER  rs_args[2];
+    D3D12_EXPORT_DESC vs_reexport;
+    struct test_context context;
+    LPCWSTR program_names[2];
+    ID3D12Device7 *device7;
+    unsigned int i, j;
+    ULONG ref_count;
+    HRESULT hr;
+
+#include "shaders/pso/headers/ps_partial_colored.h"
+#include "shaders/pso/headers/ps_partial_textured.h"
+#include "shaders/pso/headers/vs_partial_colored.h"
+#include "shaders/pso/headers/vs_partial_textured.h"
+
+    memset(&context, 0, sizeof(context));
+    context_desc.no_pipeline = true;
+    context_desc.no_render_target = true;
+    context_desc.no_root_signature = true;
+
+    if (!init_test_context(&context, &context_desc))
+        return;
+
+    if (FAILED(ID3D12Device_QueryInterface(context.device, &IID_ID3D12Device7, (void**)&device7)))
+    {
+        skip("ID3D12Device7 not available.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    memset(&gpl_features, 0, sizeof(gpl_features));
+    hr = ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_PARTIAL_GRAPHICS_PROGRAMS, &gpl_features, sizeof(gpl_features));
+
+    if (FAILED(hr) || gpl_features.PartialGraphicsProgramsTier < D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0)
+    {
+        skip("Partial graphics programs not supported.\n");
+        ID3D12Device7_Release(device7);
+        destroy_test_context(&context);
+        return;
+    }
+
+    memset(subobjects, 0, sizeof(subobjects));
+    subobject_count = 0;
+    subobject_ref_count = 0;
+
+    /* Create a single collection containing two pixel shaders with
+     * remapped exports, and test root signature association. */
+    memset(&collection_config, 0, sizeof(collection_config));
+    collection_config.Flags = D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG;
+    subobject->pDesc = &collection_config;
+
+    memset(&ps_export_desc, 0, sizeof(ps_export_desc));
+    ps_export_desc[0].Name = u"ps_colored";
+    ps_export_desc[0].ExportToRename = u"main";
+
+    ps_export_desc[1].Name = u"ps_textured";
+    ps_export_desc[1].ExportToRename = u"main";
+
+    memset(ps_lib_desc, 0, sizeof(ps_lib_desc));
+    ps_lib_desc[0].DXILLibrary = ps_partial_colored_dxil;
+    ps_lib_desc[0].NumExports = 1u;
+    ps_lib_desc[0].pExports = &ps_export_desc[0];
+
+    ps_lib_desc[1].DXILLibrary = ps_partial_textured_dxil;
+    ps_lib_desc[1].NumExports = 1u;
+    ps_lib_desc[1].pExports = &ps_export_desc[1];
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+    subobject->pDesc = &ps_lib_desc[0];
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+    subobject->pDesc = &ps_lib_desc[1];
+
+    /* Create root signature with a single VS constant */
+    memset(rs_args, 0, sizeof(rs_args));
+    rs_args[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rs_args[0].Constants.Num32BitValues = 4u;
+    rs_args[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+
+    memset(&rs_desc, 0, sizeof(rs_desc));
+    rs_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    rs_desc.NumParameters = 1u;
+    rs_desc.pParameters = rs_args;
+
+    memset(&rs_colored_desc, 0, sizeof(rs_colored_desc));
+    hr = create_root_signature(context.device, &rs_desc, &rs_colored_desc.pGlobalRootSignature);
+    ok(hr == S_OK, "Failed to create root signature, hr %#x.\n", (int)hr);
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+    subobject->pDesc = &rs_colored_desc;
+
+    memset(&ps_rs_colored_association, 0, sizeof(ps_rs_colored_association));
+    ps_rs_colored_association.pSubobjectToAssociate = subobject;
+    ps_rs_colored_association.NumExports = 1u;
+    ps_rs_colored_association.pExports = &ps_export_desc[0].Name;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION;
+    subobject->pDesc = &ps_rs_colored_association;
+
+    /* Create root signature for a sampler and a texture */
+    memset(rs_descriptors, 0, sizeof(rs_descriptors));
+    rs_descriptors[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+    rs_descriptors[0].NumDescriptors = 1u;
+
+    rs_descriptors[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    rs_descriptors[1].NumDescriptors = 1u;
+
+    memset(rs_args, 0, sizeof(rs_args));
+    rs_args[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rs_args[0].DescriptorTable.NumDescriptorRanges = 1u;
+    rs_args[0].DescriptorTable.pDescriptorRanges = &rs_descriptors[0];
+    rs_args[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    rs_args[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rs_args[1].DescriptorTable.NumDescriptorRanges = 1u;
+    rs_args[1].DescriptorTable.pDescriptorRanges = &rs_descriptors[1];
+    rs_args[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    memset(&rs_desc, 0, sizeof(rs_desc));
+    rs_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    rs_desc.NumParameters = 2u;
+    rs_desc.pParameters = rs_args;
+
+    hr = create_root_signature(context.device, &rs_desc, &rs_textured_desc.pGlobalRootSignature);
+    ok(hr == S_OK, "Failed to create root signature, hr %#x.\n", (int)hr);
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+    subobject->pDesc = &rs_textured_desc;
+
+    memset(&ps_rs_textured_association, 0, sizeof(ps_rs_textured_association));
+    ps_rs_textured_association.pSubobjectToAssociate = subobject;
+    ps_rs_textured_association.NumExports = 1u;
+    ps_rs_textured_association.pExports = &ps_export_desc[1].Name;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION;
+    subobject->pDesc = &ps_rs_textured_association;
+
+    memset(&ps_fields_desc, 0, sizeof(ps_fields_desc));
+    ps_fields_desc.LateLinkRenderTargetFormatSubobject = TRUE;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS;
+    subobject->pDesc = &ps_fields_desc;
+
+    subobject_refs[subobject_ref_count++] = subobject;
+
+    memset(ps_pso_desc, 0, sizeof(ps_pso_desc));
+    ps_pso_desc[0].ProgramName = u"ps_prog_colored";
+    ps_pso_desc[0].NumExports = 1;
+    ps_pso_desc[0].pExports = &ps_export_desc[0].Name;
+    ps_pso_desc[0].NumSubobjects = subobject_ref_count;
+    ps_pso_desc[0].ppSubobjects = subobject_refs;
+    ps_pso_desc[0].ProgramType = D3D12_PARTIAL_GRAPHICS_PROGRAM_TYPE_PIXEL_SHADER;
+
+    ps_pso_desc[1].ProgramName = u"ps_prog_textured";
+    ps_pso_desc[1].NumExports = 1;
+    ps_pso_desc[1].pExports = &ps_export_desc[1].Name;
+    ps_pso_desc[1].NumSubobjects = subobject_ref_count;
+    ps_pso_desc[1].ppSubobjects = subobject_refs;
+    ps_pso_desc[1].ProgramType = D3D12_PARTIAL_GRAPHICS_PROGRAM_TYPE_PIXEL_SHADER;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PARTIAL_GRAPHICS_PROGRAM;
+    subobject->pDesc = &ps_pso_desc[0];
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PARTIAL_GRAPHICS_PROGRAM;
+    subobject->pDesc = &ps_pso_desc[1];
+
+    memset(&state_object_desc, 0, sizeof(state_object_desc));
+    state_object_desc.Type = D3D12_STATE_OBJECT_TYPE_COLLECTION;
+    state_object_desc.NumSubobjects = subobject_count;
+    state_object_desc.pSubobjects = subobjects;
+
+    assert(subobject_count < ARRAY_SIZE(subobjects));
+
+    hr = ID3D12Device7_CreateStateObject(device7, &state_object_desc, &IID_ID3D12StateObject, (void**)&ps_collection);
+    ok(hr == S_OK, "Failed to create PS collection, hr %#x.\n", (int)hr);
+
+    /* Create two individual collections containing one vertex shader each */
+    primitive_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+    for (i = 0; i < 2; i++)
+    {
+        vkd3d_test_set_context("Test %u", i);
+
+        subobject_count = 0u;
+        subobject_ref_count = 0u;
+
+        /* If only one RS is present in the collection, it is associated with all shaders */
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG;
+        subobject->pDesc = &collection_config;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+        subobject->pDesc = i ? &rs_textured_desc : &rs_colored_desc;
+
+        memset(&vs_reexport, 0, sizeof(vs_reexport));
+        vs_reexport.Name = i ? u"vs_textured" : u"vs_colored";
+        vs_reexport.ExportToRename = u"main";
+
+        memset(&vs_lib_desc, 0, sizeof(vs_lib_desc));
+        vs_lib_desc.DXILLibrary = i ? vs_partial_textured_dxil : vs_partial_colored_dxil;
+        vs_lib_desc.NumExports = 1u;
+        vs_lib_desc.pExports = &vs_reexport;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+        subobject->pDesc = &vs_lib_desc;
+
+        memset(&vs_fields_desc, 0, sizeof(vs_fields_desc));
+        vs_fields_desc.LateLinkInputLayoutSubobject = TRUE;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PRERASTERIZATION_SHADERS_PARTIAL_PROGRAM_FIELDS;
+        subobject->pDesc = &vs_fields_desc;
+
+        subobject_refs[subobject_ref_count++] = subobject;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY;
+        subobject->pDesc = &primitive_topology;
+
+        subobject_refs[subobject_ref_count++] = subobject;
+
+        memset(&vs_pso_desc, 0, sizeof(vs_pso_desc));
+        vs_pso_desc.ProgramName = i ? u"vs_prog_textured" : u"vs_prog_colored";
+        vs_pso_desc.NumExports = 1;
+        vs_pso_desc.pExports = &vs_reexport.Name;
+        vs_pso_desc.NumSubobjects = subobject_ref_count;
+        vs_pso_desc.ppSubobjects = subobject_refs;
+        vs_pso_desc.ProgramType = D3D12_PARTIAL_GRAPHICS_PROGRAM_TYPE_PRERASTERIZATION_SHADER;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PARTIAL_GRAPHICS_PROGRAM;
+        subobject->pDesc = &vs_pso_desc;
+
+        memset(&state_object_desc, 0, sizeof(state_object_desc));
+        state_object_desc.Type = D3D12_STATE_OBJECT_TYPE_COLLECTION;
+        state_object_desc.NumSubobjects = subobject_count;
+        state_object_desc.pSubobjects = subobjects;
+
+        assert(subobject_count < ARRAY_SIZE(subobjects));
+
+        hr = ID3D12Device7_CreateStateObject(device7, &state_object_desc, &IID_ID3D12StateObject, (void**)&vs_collections[i]);
+        ok(hr == S_OK, "Failed to create VS collection, hr %#x.\n", (int)hr);
+    }
+    vkd3d_test_set_context(NULL);
+
+    /* Create executable state object and add linked pipelines via AddToStateObject */
+    subobject_count = 0u;
+    subobject_ref_count = 0u;
+
+    memset(&executable_config, 0, sizeof(executable_config));
+    executable_config.Flags = D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG;
+    subobject->pDesc = &executable_config;
+
+    memset(&existing_ps, 0, sizeof(existing_ps));
+    existing_ps.pExistingCollection = ps_collection;
+
+    subobject = &subobjects[subobject_count++];
+    subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION;
+    subobject->pDesc = &existing_ps;
+
+    memset(&state_object_desc, 0, sizeof(state_object_desc));
+    state_object_desc.Type = D3D12_STATE_OBJECT_TYPE_EXECUTABLE;
+    state_object_desc.NumSubobjects = subobject_count;
+    state_object_desc.pSubobjects = subobjects;
+
+    hr = ID3D12Device7_CreateStateObject(device7, &state_object_desc, &IID_ID3D12StateObject, (void**)&executable);
+    ok(hr == S_OK, "Failed to create empty executable state object, hr %#x.\n", (int)hr);
+
+    /* Any references to the collection must be internal-only */
+    ref_count = get_refcount(ps_collection);
+    ok(ref_count == 1, "Expected reference count of 1, got %d.\n", (int)ref_count);
+
+    for (i = 0; i < 2; i++)
+    {
+        bool vs_added = false;
+
+        for (j = 0; j < 2; j++)
+        {
+            vkd3d_test_set_context("Test %u,%u", i, j);
+            subobject_count = 0u;
+            subobject_ref_count = 0u;
+
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG;
+            subobject->pDesc = &executable_config;
+
+            if (!vs_added)
+            {
+                /* Can't add the same collection twice due to conflicting exports */
+                memset(&existing_vs, 0, sizeof(existing_vs));
+                existing_vs.pExistingCollection = vs_collections[i];
+
+                subobject = &subobjects[subobject_count++];
+                subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION;
+                subobject->pDesc = &existing_vs;
+            }
+
+            memset(&rt_formats, 0, sizeof(rt_formats));
+            rt_formats.NumRenderTargets = 1u;
+            rt_formats.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+
+            memset(input_elements, 0, sizeof(input_elements));
+            input_elements[0].SemanticName = "POSITION";
+            input_elements[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            input_elements[0].AlignedByteOffset = 0u;
+
+            memset(&input_layout, 0, sizeof(input_layout));
+            input_layout.NumElements = ARRAY_SIZE(input_elements);
+            input_layout.pInputElementDescs = input_elements;
+
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
+            subobject->pDesc = &rt_formats;
+
+            subobject_refs[subobject_ref_count++] = subobject;
+
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT;
+            subobject->pDesc = &input_layout;
+
+            subobject_refs[subobject_ref_count++] = subobject;
+
+            program_names[0] = i ? u"vs_prog_textured" : u"vs_prog_colored";
+            program_names[1] = j ? u"ps_prog_textured" : u"ps_prog_colored";
+
+            memset(&program_desc, 0, sizeof(program_desc));
+            program_desc.ProgramName = i ? u"linked_textured" : u"linked_colored";
+            program_desc.NumExports = ARRAY_SIZE(program_names);
+            program_desc.pExports = program_names;
+            program_desc.NumSubobjects = subobject_ref_count;
+            program_desc.ppSubobjects = subobject_refs;
+
+            if (i != j)
+                program_desc.ProgramName = u"invalid";
+
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GENERIC_PROGRAM;
+            subobject->pDesc = &program_desc;
+
+            memset(&state_object_desc, 0, sizeof(state_object_desc));
+            state_object_desc.Type = D3D12_STATE_OBJECT_TYPE_EXECUTABLE;
+            state_object_desc.NumSubobjects = subobject_count;
+            state_object_desc.pSubobjects = subobjects;
+
+            hr = ID3D12Device7_AddToStateObject(device7, &state_object_desc, executable, &IID_ID3D12StateObject, (void**)&executable_add);
+
+            /* This needs to fail due to incompatible root signatures */
+            if (i != j)
+                ok(hr == E_INVALIDARG, "Got hr %#x, expected E_INVALIDARG.\n", (int)hr);
+            else
+                ok(hr == S_OK, "Failed to add to executable state object, hr %#x.\n", (int)hr);
+
+            if (FAILED(hr))
+                continue;
+
+            ref_count = ID3D12StateObject_Release(executable);
+            ok(!ref_count, "Expected reference count of 0, got %d.\n", (int)ref_count);
+
+            executable = executable_add;
+            vs_added = true;
+        }
+    }
+    vkd3d_test_set_context(NULL);
+
+    ID3D12StateObject_Release(ps_collection);
+    ID3D12StateObject_Release(vs_collections[0]);
+    ID3D12StateObject_Release(vs_collections[1]);
+    ID3D12StateObject_Release(executable);
+
+    ID3D12RootSignature_Release(rs_colored_desc.pGlobalRootSignature);
+    ID3D12RootSignature_Release(rs_textured_desc.pGlobalRootSignature);
+
+    ID3D12Device7_Release(device7);
+    destroy_test_context(&context);
+}
+
+void test_partial_graphics_program_rendering(void)
+{
+    unsigned int ps_ref_count_static, vs_ref_count_static, link_ref_count;
+    D3D12_PROGRAM_IDENTIFIER program_identifier, default_identifier;
+    D3D12_STATE_SUBOBJECT subobjects[32], executable_subobjects[32];
+    D3D12_FEATURE_DATA_PARTIAL_GRAPHICS_PROGRAMS gpl_features;
+    D3D12_STATE_OBJECT_DESC collection_desc, executable_desc;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv_handles[2], dsv_handle;
+    D3D12_PARTIAL_GRAPHICS_PROGRAM_DESC vs_desc, ps_desc;
+    ID3D12StateObjectProperties1 *executable_properties;
+    const D3D12_STATE_SUBOBJECT *ps_refs_static[32];
+    const D3D12_STATE_SUBOBJECT *vs_refs_static[32];
+    D3D12_EXISTING_COLLECTION_DESC collection_info;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7;
+    const D3D12_STATE_SUBOBJECT *link_refs[32];
+    ID3D12StateObject *collection, *executable;
+    D3D12_DXIL_LIBRARY_DESC dxil_lib_descs[6];
+    ID3D12DescriptorHeap *rtv_heap, *dsv_heap;
+    unsigned int subobject_count, stage_count;
+    LPCWSTR program_names[2], export_names[6];
+    D3D12_GENERIC_PROGRAM_DESC program_desc;
+    D3D12_SET_PROGRAM_DESC set_program_desc;
+    ID3D12Resource* rt[2], *ds, *resolve[2];
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc;
+    D3D12_RENDER_TARGET_VIEW_DESC rtv_desc;
+    struct test_context_desc context_desc;
+    D3D12_HEAP_PROPERTIES heap_properties;
+    ID3D12GraphicsCommandList10 *list10;
+    D3D12_GLOBAL_ROOT_SIGNATURE rs_info;
+    D3D12_ROOT_SIGNATURE_DESC rs_desc;
+    D3D12_RESOURCE_DESC resource_desc;
+    D3D12_EXPORT_DESC export_descs[6];
+    D3D12_STATE_SUBOBJECT *subobject;
+    D3D12_ROOT_PARAMETER  rs_args[1];
+    struct test_context context;
+    D3D12_VIEWPORT viewports[4];
+    ID3D12Device7 *device7;
+    D3D12_RECT scissors[4];
+    unsigned int i, j;
+    UINT64 stack_size;
+    ULONG ref_count;
+    HRESULT hr;
+
+#include "shaders/pso/headers/ms_partial_simple.h"
+#include "shaders/pso/headers/ms_partial_perprimitive.h"
+#include "shaders/pso/headers/vs_partial_simple.h"
+#include "shaders/pso/headers/ps_partial_simple.h"
+
+    static const FLOAT clear_color[] = { 0.682f, 0.682f, 0.682f, 0.682f };
+
+    static const D3D12_PRERASTERIZATION_SHADERS_PARTIAL_PROGRAM_FIELDS_DESC vs_fields_default = { FALSE, FALSE };
+
+    static const D3D12_INDEX_BUFFER_STRIP_CUT_VALUE strip_cut_disabled = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
+
+    static const D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_triangle = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+
+    static const D3D12_PIPELINE_STATE_FLAGS flags_default = D3D12_PIPELINE_STATE_FLAG_NONE;
+    static const D3D12_PIPELINE_STATE_FLAGS flags_dynamic_depth_bias = D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS;
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_default =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_blend =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        FALSE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_blend_dual_source =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, TRUE,
+        FALSE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_raster =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_sample =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        FALSE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_depth_stencil =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, TRUE
+    };
+
+    static const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC ps_fields_late_everything =
+    {
+        D3D12_LINE_RASTERIZATION_MODE_ALIASED, 0u, FALSE, FALSE,
+        TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE
+    };
+
+    static const DXGI_FORMAT dsv_format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+
+    static const D3D12_RT_FORMAT_ARRAY rtv_formats_x1 =
+    {
+        { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN }, 1u
+    };
+
+    static const D3D12_RT_FORMAT_ARRAY rtv_formats_x2 =
+    {
+        { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM }, 2u
+    };
+
+    static const D3D12_INPUT_LAYOUT_DESC input_layout_default = { NULL, 0 };
+
+    static const UINT sample_mask_default = 0xffffffffu;
+    static const UINT sample_mask_sparse = 0x9u;
+    static const UINT sample_mask_zero = 0u;
+
+    static const DXGI_SAMPLE_DESC sample_desc_default = { 1u, 0u };
+    static const DXGI_SAMPLE_DESC sample_desc_msaax4 = { 4u, 0u };
+
+    static const D3D12_RASTERIZER_DESC2 rasterizer_default =
+    {
+        D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_BACK, FALSE,
+        0.0f, 0.0f, 0.0f, TRUE, D3D12_LINE_RASTERIZATION_MODE_ALIASED,
+        0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+    };
+
+    static const D3D12_RASTERIZER_DESC2 rasterizer_cull =
+    {
+        D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_FRONT, FALSE,
+        0.0f, 0.0f, 0.0f, TRUE, D3D12_LINE_RASTERIZATION_MODE_ALIASED,
+        0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+    };
+
+    static const D3D12_RASTERIZER_DESC2 rasterizer_depth_bias =
+    {
+        D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_BACK, FALSE,
+        -16.0f, 0.0f, 0.0f, TRUE, D3D12_LINE_RASTERIZATION_MODE_ALIASED,
+        0, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+    };
+
+    static const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_disabled =
+    {
+        FALSE, D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_COMPARISON_FUNC_ALWAYS, FALSE,
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS, 0x0u, 0x0u },
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS, 0x0u, 0x0u },
+        FALSE
+    };
+
+    static const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_simple =
+    {
+        TRUE, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_COMPARISON_FUNC_ALWAYS, TRUE,
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_INCR, D3D12_COMPARISON_FUNC_ALWAYS, 0xffu, 0xffu },
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_DECR, D3D12_COMPARISON_FUNC_ALWAYS, 0xffu, 0xffu },
+        FALSE
+    };
+
+    static const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_less =
+    {
+        TRUE, D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_COMPARISON_FUNC_LESS, FALSE,
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS, 0x0u, 0x0u },
+        { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS, 0x0u, 0x0u },
+        FALSE
+    };
+
+    static const D3D12_BLEND_DESC blend_default =
+    {
+        FALSE, FALSE,
+        {
+            {
+                FALSE, FALSE,
+                D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+                D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+                D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+            },
+            {
+                FALSE, FALSE,
+                D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+                D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+                D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+            },
+        }
+    };
+
+    static const D3D12_BLEND_DESC blend_add =
+    {
+        FALSE, FALSE,
+        {
+            {
+                TRUE, FALSE,
+                D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
+                D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
+                D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+            },
+            {
+                TRUE, FALSE,
+                D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
+                D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
+                D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+            },
+        }
+    };
+
+    static const D3D12_BLEND_DESC blend_dual_source =
+    {
+        FALSE, FALSE,
+        {
+            {
+                TRUE, FALSE,
+                D3D12_BLEND_ONE, D3D12_BLEND_SRC1_COLOR, D3D12_BLEND_OP_ADD,
+                D3D12_BLEND_ONE, D3D12_BLEND_SRC1_ALPHA, D3D12_BLEND_OP_ADD,
+                D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+
+            },
+        }
+    };
+
+    struct shader_args
+    {
+        FLOAT c0[4];
+        FLOAT c1[4];
+        FLOAT depth;
+    };
+
+    struct shader_args default_args =
+    {
+       { 1.0f, 0.0f, 0.0f, 1.0f },
+       { 0.0f, 1.0f, 0.0f, 1.0f },
+       0.5f
+    };
+
+    struct shader_args depth_bias_args =
+    {
+       { 1.0f, 0.0f, 0.0f, 1.0f },
+       { 0.0f, 1.0f, 0.0f, 1.0f },
+       1.0f
+    };
+
+    const struct test
+    {
+        const D3D12_GLOBAL_ROOT_SIGNATURE *rs;
+        const D3D12_PIPELINE_STATE_FLAGS *flags;
+        const struct shader_args *args;
+        const D3D12_SHADER_BYTECODE *ms;
+        const D3D12_SHADER_BYTECODE *vs;
+        const D3D12_OUTPUT_LINKAGE_SIGNATURE_DESC *ms_output;
+        const D3D12_PRERASTERIZATION_SHADERS_PARTIAL_PROGRAM_FIELDS_DESC *preraster_fields;
+        const D3D12_SHADER_BYTECODE *ps;
+        const D3D12_PRERASTERIZATION_OUTPUT_LINKAGE_SIGNATURE_DESC *ps_input;
+        const D3D12_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS_DESC *ps_fields;
+        const D3D12_PRIMITIVE_TOPOLOGY_TYPE *topology_type;
+        D3D12_PRIMITIVE_TOPOLOGY topology;
+        const D3D12_INDEX_BUFFER_STRIP_CUT_VALUE *strip_cut_value;
+        const D3D12_VIEW_INSTANCING_DESC *view_instancing;
+        const D3D12_INPUT_LAYOUT_DESC *input_layout;
+        const D3D12_RASTERIZER_DESC2 *rasterizer_desc;
+        const D3D12_BLEND_DESC *blend_desc;
+        const UINT *sample_mask;
+        const DXGI_SAMPLE_DESC *sample_desc;
+        const D3D12_DEPTH_STENCIL_DESC2 *depth_stencil;
+        const D3D12_RT_FORMAT_ARRAY *rtv_formats;
+        const DXGI_FORMAT *dsv_format;
+
+        HRESULT expected_hr;
+
+        float expected_depth;
+        unsigned int expected_stencil;
+        uint32_t expected_color[2];
+    }
+    tests[] =
+    {
+        /* Test full default state */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, NULL,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        /* Test explicit default state */
+        { &rs_info, &flags_default, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, &vs_fields_default, &ps_partial_simple_dxil, NULL, &ps_fields_default,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, &strip_cut_disabled, NULL, &input_layout_default,
+                &rasterizer_default, &blend_default, &sample_mask_default, &sample_desc_default, &depth_stencil_simple, &rtv_formats_x1, &dsv_format,
+                S_OK, 0.5f, 0xafu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        /* Test basic mesh shader linkage without per-primitive outputs */
+        { &rs_info, NULL, &default_args,
+                &ms_partial_simple_dxil, NULL, NULL, NULL,
+                &ps_partial_simple_dxil, NULL, NULL, NULL, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        /* Per-primitive outputs fail runtime validation at link stage because only one output
+         * signature appears to be checked. */
+        { &rs_info, NULL, &default_args,
+                &ms_partial_perprimitive_dxil, NULL, NULL, NULL,
+                &ps_partial_simple_dxil, NULL, NULL, NULL, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                E_INVALIDARG, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        /* Test blending */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_default,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, &blend_add, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xffaeaeffu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_blend,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, &blend_add, NULL, NULL, NULL, &rtv_formats_x2, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xffaeaeffu, 0xffaeffaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_blend,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, &blend_default, NULL, NULL, NULL, &rtv_formats_x2, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xff00ff00u } },
+
+        /* Test dual-source blending */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_blend_dual_source,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, &blend_dual_source, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff00aeffu, 0xaeaeaeaeu } },
+
+        /* Test rasterizer state */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_raster,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                &rasterizer_default, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_raster,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                &rasterizer_cull, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xaeaeaeaeu, 0xaeaeaeaeu } },
+
+        /* Test multisample state */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_sample,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, &sample_mask_default, &sample_desc_default, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_sample,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, &sample_mask_zero, &sample_desc_default, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xaeaeaeaeu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_sample,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, &sample_mask_sparse, &sample_desc_msaax4, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xd75757d7u, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_default,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, &sample_mask_sparse, &sample_desc_msaax4, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xd75757d7u, 0xaeaeaeaeu } },
+
+        /* Test depth-stencil state */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_depth_stencil,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, &depth_stencil_disabled, &rtv_formats_x1, &dsv_format,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_depth_stencil,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, &depth_stencil_simple, &rtv_formats_x1, &dsv_format,
+                S_OK, 0.5f, 0xafu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        /* Dynamic state doesn't appear to be supported */
+        { &rs_info, &flags_dynamic_depth_bias, &depth_bias_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_default,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                &rasterizer_default, NULL, NULL, NULL, &depth_stencil_less, &rtv_formats_x1, &dsv_format,
+                S_OK, 1.0f, 0xaeu, { 0xaeaeaeaeu, 0xaeaeaeaeu } },
+
+        /* Test static depth bias to demonstrate that the above test is otherwise sound */
+        { &rs_info, &flags_default, &depth_bias_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_default,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                &rasterizer_depth_bias, NULL, NULL, NULL, &depth_stencil_less, &rtv_formats_x1, &dsv_format,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ff, 0xaeaeaeaeu } },
+
+        /* Lest late-linking all PS state */
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_everything,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, NULL, &rtv_formats_x1, NULL,
+                S_OK, 1.0f, 0xaeu, { 0xff0000ffu, 0xaeaeaeaeu } },
+
+        { &rs_info, NULL, &default_args,
+                NULL, &vs_partial_simple_dxil, NULL, NULL, &ps_partial_simple_dxil, NULL, &ps_fields_late_everything,
+                &topology_triangle, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, NULL, NULL, NULL,
+                &rasterizer_default, &blend_add, &sample_mask_default, &sample_desc_default, &depth_stencil_simple, &rtv_formats_x2, &dsv_format,
+                S_OK, 0.5f, 0xafu, { 0xffaeaeffu, 0xffaeffaeu } },
+    };
+
+    memset(&context, 0, sizeof(context));
+    context_desc.no_pipeline = true;
+    context_desc.no_render_target = true;
+    context_desc.no_root_signature = true;
+
+    if (!init_test_context(&context, &context_desc))
+        return;
+
+    if (FAILED(ID3D12Device_QueryInterface(context.device, &IID_ID3D12Device7, (void**)&device7)))
+    {
+        skip("ID3D12Device7 not available.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    memset(&options3, 0, sizeof(options3));
+    memset(&options7, 0, sizeof(options7));
+    memset(&options16, 0, sizeof(options16));
+    memset(&gpl_features, 0, sizeof(gpl_features));
+
+    ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS3, &options3, sizeof(options3));
+    ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7));
+    ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16));
+    ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_PARTIAL_GRAPHICS_PROGRAMS, &gpl_features, sizeof(gpl_features));
+
+    if (gpl_features.PartialGraphicsProgramsTier < D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0)
+    {
+        skip("Partial graphics programs not supported.\n");
+        ID3D12Device7_Release(device7);
+        destroy_test_context(&context);
+        return;
+    }
+
+    hr = ID3D12GraphicsCommandList_QueryInterface(context.list, &IID_ID3D12GraphicsCommandList10, (void**)&list10);
+
+    if (FAILED(hr))
+    {
+        skip("ID3D12GraphicsCommandList10 Partial graphics programs not supported.\n");
+        ID3D12Device7_Release(device7);
+        destroy_test_context(&context);
+        return;
+    }
+
+    rtv_heap = create_cpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, ARRAY_SIZE(rtv_handles));
+    dsv_heap = create_cpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1);
+
+    for (i = 0; i < ARRAY_SIZE(rtv_handles); i++)
+        rtv_handles[i] = get_cpu_rtv_handle(&context, rtv_heap, i);
+
+    dsv_handle = get_cpu_dsv_handle(&context, dsv_heap, 0);
+
+    memset(export_descs, 0, sizeof(export_descs));
+    memset(dxil_lib_descs, 0, sizeof(dxil_lib_descs));
+
+    for (i = 0; i < ARRAY_SIZE(dxil_lib_descs); i++)
+    {
+        dxil_lib_descs[i].NumExports = 1u;
+        dxil_lib_descs[i].pExports = &export_descs[i];
+
+        export_descs[i].ExportToRename = u"main";
+    }
+
+    memset(rs_args, 0, sizeof(rs_args));
+    rs_args[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rs_args[0].Constants.Num32BitValues = sizeof(struct shader_args) / sizeof(uint32_t);
+    rs_args[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    memset(&rs_desc, 0, sizeof(rs_desc));
+    rs_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    rs_desc.NumParameters = ARRAY_SIZE(rs_args);
+    rs_desc.pParameters = rs_args;
+
+    hr = create_root_signature(context.device, &rs_desc, &rs_info.pGlobalRootSignature);
+    ok(hr == S_OK, "Failed to create root signature, hr %#x.\n", (int)hr);
+
+    memset(&heap_properties, 0, sizeof(heap_properties));
+    heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        const struct test *test = &tests[i];
+        vkd3d_test_set_context("Test %u", i);
+
+        if (test->ms && !options7.MeshShaderTier)
+        {
+            skip("Mesh shaders not supported.\n");
+            continue;
+        }
+
+        if (test->flags && ((*test->flags) & D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS) &&
+                !options16.DynamicDepthBiasSupported)
+        {
+            skip("Dynamic depth bias not supported.\n");
+            continue;
+        }
+
+        memset(subobjects, 0, sizeof(subobjects));
+
+        stage_count = 0u;
+
+        subobject_count = 0;
+
+        vs_ref_count_static = 0;
+        ps_ref_count_static = 0;
+
+        link_ref_count = 0;
+
+        if (test->rs)
+        {
+            /* Rely on implicit association here */
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+            subobject->pDesc = test->rs;
+        }
+
+        if (test->flags)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_FLAGS;
+            subobject->pDesc = test->flags;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+            ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->ms)
+        {
+            dxil_lib_descs[stage_count].DXILLibrary = *test->ms;
+            export_descs[stage_count++].Name = u"ms_main";
+        }
+
+        if (test->vs)
+        {
+            dxil_lib_descs[stage_count].DXILLibrary = *test->vs;
+            export_descs[stage_count++].Name = u"vs_main";
+        }
+
+        if (test->ps)
+        {
+            dxil_lib_descs[stage_count].DXILLibrary = *test->ps;
+            export_descs[stage_count++].Name = u"ps_main";
+        }
+
+        for (j = 0; j < stage_count; j++)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+            subobject->pDesc = &dxil_lib_descs[j];
+
+            export_names[j] = export_descs[j].Name;
+        }
+
+        if (test->ms_output)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_OUTPUT_LINKAGE_SIGNATURE;
+            subobject->pDesc = test->ms_output;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->preraster_fields)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PRERASTERIZATION_SHADERS_PARTIAL_PROGRAM_FIELDS;
+            subobject->pDesc = test->preraster_fields;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->ps_input)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PRERASTERIZATION_OUTPUT_LINKAGE_SIGNATUR;
+            subobject->pDesc = test->ps_input;
+
+            ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->ps_fields)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PIXEL_SHADER_PARTIAL_PROGRAM_FIELDS;
+            subobject->pDesc = test->ps_fields;
+
+            ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->topology_type)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY;
+            subobject->pDesc = test->topology_type;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->strip_cut_value)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE;
+            subobject->pDesc = test->strip_cut_value;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->view_instancing)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING;
+            subobject->pDesc = test->view_instancing;
+
+            vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->input_layout)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT;
+            subobject->pDesc = test->input_layout;
+
+            if (test->preraster_fields && test->preraster_fields->LateLinkInputLayoutSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                vs_refs_static[vs_ref_count_static++] = subobject;
+        }
+
+        if (test->rasterizer_desc)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_RASTERIZER;
+            subobject->pDesc = test->rasterizer_desc;
+
+            if (test->ps_fields && test->ps_fields->LateLinkRasterizerSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->blend_desc)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_BLEND;
+            subobject->pDesc = test->blend_desc;
+
+            if (test->ps_fields && test->ps_fields->LateLinkBlendSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->sample_mask)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_SAMPLE_MASK;
+            subobject->pDesc = test->sample_mask;
+
+            if (test->ps_fields && test->ps_fields->LateLinkSampleMaskSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->sample_desc)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_SAMPLE_DESC;
+            subobject->pDesc = test->sample_desc;
+
+            if (test->ps_fields && test->ps_fields->LateLinkSampleDescSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->depth_stencil)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2;
+            subobject->pDesc = test->depth_stencil;
+
+            if (test->ps_fields && test->ps_fields->LateLinkDepthStencilSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->rtv_formats)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
+            subobject->pDesc = test->rtv_formats;
+
+            if (test->ps_fields && test->ps_fields->LateLinkRenderTargetFormatSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        if (test->dsv_format)
+        {
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT;
+            subobject->pDesc = test->dsv_format;
+
+            if (test->ps_fields && test->ps_fields->LateLinkDepthStencilFormatSubobject)
+                link_refs[link_ref_count++] = subobject;
+            else
+                ps_refs_static[ps_ref_count_static++] = subobject;
+        }
+
+        memset(&vs_desc, 0, sizeof(vs_desc));
+        vs_desc.ProgramName = u"vs_prog";
+        vs_desc.NumExports = test->ps ? stage_count - 1 : stage_count;
+        vs_desc.pExports = export_names;
+        vs_desc.NumSubobjects = vs_ref_count_static;
+        vs_desc.ppSubobjects = vs_refs_static;
+        vs_desc.ProgramType = D3D12_PARTIAL_GRAPHICS_PROGRAM_TYPE_PRERASTERIZATION_SHADER;
+
+        subobject = &subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PARTIAL_GRAPHICS_PROGRAM;
+        subobject->pDesc = &vs_desc;
+
+        if (test->ps)
+        {
+            memset(&ps_desc, 0, sizeof(ps_desc));
+            ps_desc.ProgramName = u"ps_prog";
+            ps_desc.NumExports = test->ms ? 2 : 1;
+            ps_desc.pExports = &export_names[stage_count - ps_desc.NumExports];
+            ps_desc.NumSubobjects = ps_ref_count_static;
+            ps_desc.ppSubobjects = ps_refs_static;
+            ps_desc.ProgramType = D3D12_PARTIAL_GRAPHICS_PROGRAM_TYPE_PIXEL_SHADER;
+
+            subobject = &subobjects[subobject_count++];
+            subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_PARTIAL_GRAPHICS_PROGRAM;
+            subobject->pDesc = &ps_desc;
+        }
+
+        memset(&collection_desc, 0, sizeof(collection_desc));
+        collection_desc.Type = D3D12_STATE_OBJECT_TYPE_COLLECTION;
+        collection_desc.NumSubobjects = subobject_count;
+        collection_desc.pSubobjects = subobjects;
+
+        assert(subobject_count <= ARRAY_SIZE(subobjects));
+
+        hr = ID3D12Device7_CreateStateObject(device7, &collection_desc, &IID_ID3D12StateObject, (void**)&collection);
+        ok(hr == test->expected_hr, "Got hr %#x, expected %#x.\n", (int)hr, (int)test->expected_hr);
+
+        if (FAILED(hr) || FAILED(test->expected_hr))
+        {
+            if (SUCCEEDED(hr))
+                ID3D12StateObject_Release(collection);
+
+            continue;
+        }
+
+        memset(executable_subobjects, 0, sizeof(executable_subobjects));
+        subobject_count = 0u;
+
+        memset(&collection_info, 0, sizeof(collection_info));
+        collection_info.pExistingCollection = collection;
+
+        subobject = &executable_subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION;
+        subobject->pDesc = &collection_info;
+
+        for (j = 0; j < link_ref_count; j++)
+        {
+            executable_subobjects[subobject_count] = *link_refs[j];
+            link_refs[j] = &executable_subobjects[subobject_count++];
+        }
+
+        program_names[0] = u"vs_prog";
+        program_names[1] = u"ps_prog";
+
+        memset(&program_desc, 0, sizeof(program_desc));
+        program_desc.ProgramName = u"linked_prog";
+        program_desc.NumExports = test->ps ? 2 : 1;
+        program_desc.pExports = program_names;
+        program_desc.NumSubobjects = link_ref_count;
+        program_desc.ppSubobjects = link_refs;
+
+        subobject = &executable_subobjects[subobject_count++];
+        subobject->Type = D3D12_STATE_SUBOBJECT_TYPE_GENERIC_PROGRAM;
+        subobject->pDesc = &program_desc;
+
+        memset(&executable_desc, 0, sizeof(executable_desc));
+        executable_desc.Type = D3D12_STATE_OBJECT_TYPE_EXECUTABLE;
+        executable_desc.NumSubobjects = subobject_count;
+        executable_desc.pSubobjects = executable_subobjects;
+
+        hr = ID3D12Device7_CreateStateObject(device7, &executable_desc, &IID_ID3D12StateObject, (void**)&executable);
+        ok(hr == test->expected_hr, "Got hr %#x, expected %#x.\n", (int)hr, (int)test->expected_hr);
+
+        ID3D12StateObject_Release(collection);
+
+        if (FAILED(hr))
+            continue;
+
+        hr = ID3D12StateObject_QueryInterface(executable, &IID_ID3D12StateObjectProperties1, (void**)&executable_properties);
+        ok(hr == S_OK, "Failed to query ID3D12StateObjectProperties1, hr %#x.\n", (int)hr);
+
+        ref_count = get_refcount(executable);
+        ok(ref_count == 2, "Got ref count %u, expected 1.\n", (unsigned)ref_count);
+
+        /* The export in question doesn't exist in some cases, just test that as well */
+        ok(!ID3D12StateObjectProperties1_GetShaderIdentifier(executable_properties, u"ps_main"),
+                "Got non-null shader identifier for PS.\n");
+        ok(!ID3D12StateObjectProperties1_GetShaderIdentifier(executable_properties, u"ps_prog"),
+                "Got non-null shader identifier for PS program.\n");
+
+        stack_size = ID3D12StateObjectProperties1_GetShaderStackSize(executable_properties, u"ps_main");
+        ok(stack_size == UINT32_MAX, "Got unexpected shader stack size %"PRIu64" for PS.\n", stack_size);
+
+        stack_size = ID3D12StateObjectProperties1_GetPipelineStackSize(executable_properties);
+        ok(stack_size == UINT32_MAX, "Got unexpected pipeline stack size %"PRIu64" for linked program.\n", stack_size);
+
+        memset(&default_identifier, 0x0, sizeof(default_identifier));
+        memset(&program_identifier, 0xae, sizeof(program_identifier));
+
+        program_identifier = ID3D12StateObjectProperties1_GetProgramIdentifier(executable_properties, u"frog");
+        ok(!memcmp(&program_identifier, &default_identifier, sizeof(program_identifier)), "Invalid identifier for program 'frog'\n");
+
+        program_identifier = ID3D12StateObjectProperties1_GetProgramIdentifier(executable_properties, u"linked_prog");
+        ok(memcmp(&program_identifier, &default_identifier, sizeof(program_identifier)), "Invalid identifier for linked program.\n");
+
+        ID3D12StateObjectProperties1_Release(executable_properties);
+
+        /* Test actual rendering */
+        memset(&resource_desc, 0, sizeof(resource_desc));
+        resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        resource_desc.Width = 4;
+        resource_desc.Height = 4;
+        resource_desc.DepthOrArraySize = 1;
+        resource_desc.MipLevels = 1;
+        resource_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        resource_desc.SampleDesc.Count = test->sample_desc ? test->sample_desc->Count : 1u;
+        resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+        memset(&rtv_desc, 0, sizeof(rtv_desc));
+        rtv_desc.Format = resource_desc.Format;
+        rtv_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+
+        if (resource_desc.SampleDesc.Count > 1u)
+            rtv_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+
+        for (j = 0; j < ARRAY_SIZE(rt); j++)
+        {
+            hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+                    &resource_desc, D3D12_RESOURCE_STATE_RENDER_TARGET, NULL, &IID_ID3D12Resource, (void**)&rt[j]);
+            ok(hr == S_OK, "Failed to create render target image, hr %#x.\n", (int)hr);
+
+            ID3D12Device_CreateRenderTargetView(context.device, rt[j], &rtv_desc, rtv_handles[j]);
+        }
+
+        memset(resolve, 0, sizeof(resolve));
+
+        if (resource_desc.SampleDesc.Count > 1u)
+        {
+            resource_desc.SampleDesc.Count = 1u;
+
+            for (j = 0; j < ARRAY_SIZE(rt); j++)
+            {
+                hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+                    &resource_desc, D3D12_RESOURCE_STATE_RESOLVE_DEST, NULL, &IID_ID3D12Resource, (void**)&resolve[j]);
+                ok(hr == S_OK, "Failed to create resolve image, hr %#x.\n", (int)hr);
+            }
+        }
+
+        resource_desc.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+        resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+        hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+                &resource_desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, NULL, &IID_ID3D12Resource, (void**)&ds);
+        ok(hr == S_OK, "Failed to create depth-stencil image, hr %#x.\n", (int)hr);
+
+        memset(&dsv_desc, 0, sizeof(dsv_desc));
+        dsv_desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        dsv_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+
+        ID3D12Device_CreateDepthStencilView(context.device, ds, &dsv_desc, dsv_handle);
+
+        ID3D12GraphicsCommandList10_OMSetRenderTargets(list10,
+            test->rtv_formats ? test->rtv_formats->NumRenderTargets : 0, rtv_handles, FALSE,
+            test->dsv_format ? &dsv_handle : NULL);
+
+        ID3D12GraphicsCommandList10_ClearDepthStencilView(list10, dsv_handle,
+                D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0xaeu, 0u, NULL);
+
+        for (j = 0; j < ARRAY_SIZE(rtv_handles); j++)
+            ID3D12GraphicsCommandList10_ClearRenderTargetView(list10, rtv_handles[j], clear_color, 0, NULL);
+
+        memset(&set_program_desc, 0, sizeof(set_program_desc));
+        set_program_desc.Type = D3D12_PROGRAM_TYPE_GENERIC_PIPELINE;
+        set_program_desc.GenericPipeline.ProgramIdentifier = program_identifier;
+
+        ID3D12GraphicsCommandList10_SetProgram(list10, &set_program_desc);
+        ID3D12GraphicsCommandList10_SetGraphicsRootSignature(list10, rs_info.pGlobalRootSignature);
+        ID3D12GraphicsCommandList10_SetGraphicsRoot32BitConstants(list10, 0, sizeof(struct shader_args) / sizeof(uint32_t), test->args, 0);
+
+        memset(viewports, 0, sizeof(viewports));
+        viewports[0].Width = 4.0f;
+        viewports[0].Height = 4.0f;
+        viewports[0].MaxDepth = 1.0f;
+
+        memset(scissors, 0, sizeof(scissors));
+        scissors[0].right = 4;
+        scissors[0].bottom = 4;
+
+        ID3D12GraphicsCommandList10_RSSetViewports(list10, 1, viewports);
+        ID3D12GraphicsCommandList10_RSSetScissorRects(list10, 1, scissors);
+
+        if (test->flags && (*test->flags & D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS))
+            ID3D12GraphicsCommandList10_RSSetDepthBias(list10, -16.0f, 0.0f, 0.0f);
+
+        if (test->ms)
+        {
+            ID3D12GraphicsCommandList10_DispatchMesh(list10, 1, 1, 1);
+        }
+        else
+        {
+            ID3D12GraphicsCommandList10_IASetPrimitiveTopology(list10, test->topology);
+            ID3D12GraphicsCommandList10_DrawInstanced(list10, 3, 1, 0, 0);
+        }
+
+        transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+        check_sub_resource_float(ds, 0, context.queue, context.list, test->expected_depth, 0);
+        reset_command_list(context.list, context.allocator);
+
+        check_sub_resource_uint8(ds, 1, context.queue, context.list, test->expected_stencil, 0);
+        reset_command_list(context.list, context.allocator);
+
+        for (j = 0; j < ARRAY_SIZE(rt); j++)
+        {
+            vkd3d_test_set_context("Test %u, rt %u", i, j);
+
+            if (resolve[j])
+            {
+                transition_resource_state(context.list, rt[j], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+
+                ID3D12GraphicsCommandList10_ResolveSubresource(list10, resolve[j], 0, rt[j], 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+                transition_resource_state(context.list, resolve[j], D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                check_sub_resource_uint(resolve[j], 0, context.queue, context.list, test->expected_color[j], 1);
+            }
+            else
+            {
+                transition_resource_state(context.list, rt[j], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                check_sub_resource_uint(rt[j], 0, context.queue, context.list, test->expected_color[j], 1);
+            }
+
+            reset_command_list(context.list, context.allocator);
+        }
+
+        ID3D12StateObject_Release(executable);
+
+        for (j = 0; j < ARRAY_SIZE(rt); j++)
+        {
+            ID3D12Resource_Release(rt[j]);
+
+            if (resolve[j])
+                ID3D12Resource_Release(resolve[j]);
+        }
+
+        ID3D12Resource_Release(ds);
+    }
+    vkd3d_test_set_context(NULL);
+
+    ID3D12DescriptorHeap_Release(rtv_heap);
+    ID3D12DescriptorHeap_Release(dsv_heap);
+
+    ID3D12RootSignature_Release(rs_info.pGlobalRootSignature);
+    ID3D12GraphicsCommandList10_Release(list10);
+    ID3D12Device7_Release(device7);
+    destroy_test_context(&context);
+}
