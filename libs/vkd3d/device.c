@@ -4618,18 +4618,24 @@ static bool d3d12_barrier_layout_is_supported(D3D12_COMMAND_LIST_TYPE type, D3D1
 static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport1(d3d12_device_iface *iface,
         D3D12_FEATURE feature, void *feature_data, UINT feature_data_size, UINT sdk_version)
 {
-    FIXME("iface %p, feature %u, feature_data %p, feature_data_size %u, sdk_version %u stub!\n",
-        iface, feature, feature_data, feature_data_size, sdk_version);
-    return E_NOTIMPL;
-}
-
-static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_iface *iface,
-        D3D12_FEATURE feature, void *feature_data, UINT feature_data_size)
-{
+    /* SDKVersion was introduced in Agility SDK 620 and clamp tiers and features to
+     * the highest supported tier in the given SDK. When implementing features from
+     * later SDKs, we need to remember to actually perform those checks. */
     struct d3d12_device *device = impl_from_ID3D12Device(iface);
 
-    TRACE("iface %p, feature %#x, feature_data %p, feature_data_size %u.\n",
-            iface, feature, feature_data, feature_data_size);
+    TRACE("iface %p, feature %#x, feature_data %p, feature_data_size %u, sdk_version %u.\n",
+            iface, feature, feature_data, feature_data_size, sdk_version);
+
+    /* Quirk: Only the current preview SDK version is mapped to the retail SDK version.
+     * https://github.com/microsoft/DirectX-Specs/blob/master/d3d/D3D12CheckFeatureSupportWithSDKVersion.md */
+    if (sdk_version == D3D12_PREVIEW_SDK_VERSION)
+        sdk_version = D3D12_SDK_VERSION;
+
+    if (sdk_version > D3D12_SDK_VERSION)
+    {
+        FIXME_ONCE("Unsupported SDK version %u.\n", sdk_version);
+        return E_INVALIDARG;
+    }
 
     switch (feature)
     {
@@ -5576,6 +5582,16 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
             FIXME("Unhandled feature %#x.\n", feature);
             return E_NOTIMPL;
     }
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_iface *iface,
+        D3D12_FEATURE feature, void *feature_data, UINT feature_data_size)
+{
+    TRACE("iface %p, feature %#x, feature_data %p, feature_data_size %u.\n",
+            iface, feature, feature_data, feature_data_size);
+
+    /* We can safely pass 0 here, only SDK versions > 620 contribute to clamping. */
+    return d3d12_device_CheckFeatureSupport1(iface, feature, feature_data, feature_data_size, 0);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateDescriptorHeap(d3d12_device_iface *iface,
