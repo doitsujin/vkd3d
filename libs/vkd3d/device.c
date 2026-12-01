@@ -6893,9 +6893,57 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource(d3d12_device_
             initial_state, optimized_clear_value, iid, resource);
 }
 
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreateReservedResource2(d3d12_device_iface *iface,
+    const D3D12_RESOURCE_DESC *desc, D3D12_BARRIER_LAYOUT initial_layout, const D3D12_CLEAR_VALUE *optimized_clear_value,
+    ID3D12ProtectedResourceSession *protected_session, UINT32 num_castable_formats,
+    const DXGI_FORMAT *castable_formats, REFIID iid, void **resource)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    struct d3d12_resource *object;
+    D3D12_RESOURCE_DESC1 desc1;
+    HRESULT hr;
+
+    TRACE("iface %p, desc %p, initial_layout %u, optimized_clear_value %p, protected_session %p, "
+            "num_castable_formats %u, castable_formats %p, iid %s, resource %p stub!\n", iface,
+            desc, initial_layout, optimized_clear_value, protected_session, num_castable_formats,
+            castable_formats, debugstr_guid(iid), resource);
+
+    if (protected_session)
+        FIXME("Ignoring protected session %p.\n", protected_session);
+
+    d3d12_resource_promote_desc(desc, &desc1);
+
+    if (FAILED(hr = d3d12_resource_create_reserved(device, &desc1,
+            vkd3d_barrier_layout_to_resource_state(initial_layout, desc1.Flags), optimized_clear_value,
+            num_castable_formats, castable_formats, &object)))
+        return hr;
+
+    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
+}
+
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateReservedResource1(d3d12_device_iface *iface,
         const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_STATES initial_state, const D3D12_CLEAR_VALUE *optimized_clear_value,
-        ID3D12ProtectedResourceSession *protected_session, REFIID iid, void **resource);
+        ID3D12ProtectedResourceSession *protected_session, REFIID iid, void **resource)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    struct d3d12_resource *object;
+    D3D12_RESOURCE_DESC1 desc1;
+    HRESULT hr;
+
+    TRACE("iface %p, desc %p, initial_state %#x, optimized_clear_value %p, protected_session %p, iid %s, resource %p.\n",
+            iface, desc, initial_state, optimized_clear_value, protected_session, debugstr_guid(iid), resource);
+
+    if (protected_session)
+        FIXME("Ignoring protected session %p.\n", protected_session);
+
+    d3d12_resource_promote_desc(desc, &desc1);
+
+    if (FAILED(hr = d3d12_resource_create_reserved(device, &desc1,
+            initial_state, optimized_clear_value, 0, NULL, &object)))
+        return hr;
+
+    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
+}
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateReservedResource(d3d12_device_iface *iface,
         const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_STATES initial_state,
@@ -7989,30 +8037,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateProtectedResourceSession(d3d
     return E_NOTIMPL;
 }
 
-static HRESULT STDMETHODCALLTYPE d3d12_device_CreateReservedResource1(d3d12_device_iface *iface,
-        const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_STATES initial_state, const D3D12_CLEAR_VALUE *optimized_clear_value,
-        ID3D12ProtectedResourceSession *protected_session, REFIID iid, void **resource)
-{
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    struct d3d12_resource *object;
-    D3D12_RESOURCE_DESC1 desc1;
-    HRESULT hr;
-
-    TRACE("iface %p, desc %p, initial_state %#x, optimized_clear_value %p, protected_session %p, iid %s, resource %p.\n",
-            iface, desc, initial_state, optimized_clear_value, protected_session, debugstr_guid(iid), resource);
-
-    if (protected_session)
-        FIXME("Ignoring protected session %p.\n", protected_session);
-
-    d3d12_resource_promote_desc(desc, &desc1);
-
-    if (FAILED(hr = d3d12_resource_create_reserved(device, &desc1,
-            initial_state, optimized_clear_value, 0, NULL, &object)))
-        return hr;
-
-    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
-}
-
 static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo2(d3d12_device_iface *iface,
         D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
         D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos);
@@ -8681,34 +8705,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateCommittedResource3(d3d12_dev
             *resource = NULL;
         return hr;
     }
-
-    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
-}
-
-static HRESULT STDMETHODCALLTYPE d3d12_device_CreateReservedResource2(d3d12_device_iface *iface,
-    const D3D12_RESOURCE_DESC *desc, D3D12_BARRIER_LAYOUT initial_layout, const D3D12_CLEAR_VALUE *optimized_clear_value,
-    ID3D12ProtectedResourceSession *protected_session, UINT32 num_castable_formats,
-    const DXGI_FORMAT *castable_formats, REFIID iid, void **resource)
-{
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    struct d3d12_resource *object;
-    D3D12_RESOURCE_DESC1 desc1;
-    HRESULT hr;
-
-    TRACE("iface %p, desc %p, initial_layout %u, optimized_clear_value %p, protected_session %p, "
-            "num_castable_formats %u, castable_formats %p, iid %s, resource %p stub!\n", iface,
-            desc, initial_layout, optimized_clear_value, protected_session, num_castable_formats,
-            castable_formats, debugstr_guid(iid), resource);
-
-    if (protected_session)
-        FIXME("Ignoring protected session %p.\n", protected_session);
-
-    d3d12_resource_promote_desc(desc, &desc1);
-
-    if (FAILED(hr = d3d12_resource_create_reserved(device, &desc1,
-            vkd3d_barrier_layout_to_resource_state(initial_layout, desc1.Flags), optimized_clear_value,
-            num_castable_formats, castable_formats, &object)))
-        return hr;
 
     return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
 }
