@@ -7215,7 +7215,107 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_GetDeviceRemovedReason(d3d12_devic
 static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints1(d3d12_device_iface *iface,
         const D3D12_RESOURCE_DESC1 *desc, UINT first_sub_resource, UINT sub_resource_count,
         UINT64 base_offset, D3D12_PLACED_SUBRESOURCE_FOOTPRINT *layouts, UINT *row_counts,
-        UINT64 *row_sizes, UINT64 *total_bytes);
+        UINT64 *row_sizes, UINT64 *total_bytes)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    static const struct vkd3d_format vkd3d_format_unknown
+            = {DXGI_FORMAT_UNKNOWN, VK_FORMAT_UNDEFINED, 1, 1, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT, 1};
+
+    unsigned int i, sub_resource_idx, row_count, row_size, row_pitch;
+    unsigned int num_subresources_per_plane, plane_idx;
+    struct vkd3d_format_footprint plane_footprint;
+    unsigned int num_planes, num_subresources;
+    const struct vkd3d_format *format;
+    uint64_t offset, size, total;
+    VkExtent3D extent;
+
+    TRACE("iface %p, desc %p, first_sub_resource %u, sub_resource_count %u, base_offset %#"PRIx64", "
+            "layouts %p, row_counts %p, row_sizes %p, total_bytes %p.\n",
+            iface, desc, first_sub_resource, sub_resource_count, base_offset,
+            layouts, row_counts, row_sizes, total_bytes);
+
+    if (layouts)
+        memset(layouts, 0xff, sizeof(*layouts) * sub_resource_count);
+    if (row_counts)
+        memset(row_counts, 0xff, sizeof(*row_counts) * sub_resource_count);
+    if (row_sizes)
+        memset(row_sizes, 0xff, sizeof(*row_sizes) * sub_resource_count);
+
+    total = ~(uint64_t)0;
+
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+    {
+        format = &vkd3d_format_unknown;
+    }
+    else if (!(format = vkd3d_format_from_d3d12_resource_desc(device, desc, 0)))
+    {
+        WARN("Invalid format %#x.\n", desc->Format);
+        goto end;
+    }
+
+    if (FAILED(d3d12_resource_validate_desc(desc, 0, NULL, device)))
+    {
+        WARN("Invalid resource desc.\n");
+        goto end;
+    }
+
+    num_planes = format->plane_count;
+    num_subresources_per_plane = d3d12_resource_desc_get_sub_resource_count_per_plane(desc);
+    num_subresources = d3d12_resource_desc_get_sub_resource_count(device, desc);
+
+    if (first_sub_resource >= num_subresources
+            || sub_resource_count > num_subresources - first_sub_resource)
+    {
+        WARN("Invalid sub-resource range %u-%u for resource.\n", first_sub_resource, sub_resource_count);
+        goto end;
+    }
+
+    offset = 0;
+    total = 0;
+    for (i = 0; i < sub_resource_count; ++i)
+    {
+        sub_resource_idx = first_sub_resource + i;
+        extent = d3d12_resource_desc_get_subresource_extent(desc, format, sub_resource_idx);
+
+        plane_idx = sub_resource_idx / num_subresources_per_plane;
+        plane_footprint = vkd3d_format_footprint_for_plane(format, plane_idx);
+
+        extent.width = align(extent.width, plane_footprint.block_width);
+        extent.height = align(extent.height, plane_footprint.block_height);
+
+        row_count = extent.height / plane_footprint.block_height;
+        row_size = (extent.width / plane_footprint.block_width) * plane_footprint.block_byte_count;
+
+        /* For whatever reason, we need to use 512 bytes of alignment for depth-stencil formats.
+         * This is not documented, but it is observed behavior on both NV and WARP drivers.
+         * See test_get_copyable_footprints_planar(). */
+        row_pitch = align(row_size, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * num_planes);
+
+        if (layouts)
+        {
+            layouts[i].Offset = base_offset + offset;
+            layouts[i].Footprint.Format = plane_footprint.dxgi_format;
+            layouts[i].Footprint.Width = extent.width;
+            layouts[i].Footprint.Height = extent.height;
+            layouts[i].Footprint.Depth = extent.depth;
+            layouts[i].Footprint.RowPitch = row_pitch;
+        }
+        if (row_counts)
+            row_counts[i] = row_count;
+        if (row_sizes)
+            row_sizes[i] = row_size;
+
+        size = max(0, row_count - 1) * row_pitch + row_size;
+        size = max(0, extent.depth - 1) * align(size, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * num_planes) + size;
+
+        total = offset + size;
+        offset = align(total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+    }
+
+end:
+    if (total_bytes)
+        *total_bytes = total;
+}
 
 static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints(d3d12_device_iface *iface,
         const D3D12_RESOURCE_DESC *desc, UINT first_sub_resource, UINT sub_resource_count,
@@ -8355,111 +8455,6 @@ static void STDMETHODCALLTYPE d3d12_device_CreateSamplerFeedbackUnorderedAccessV
 
     d3d12_device_create_sampler_feedback_desc(&uav_desc, feedback);
     d3d12_desc_create_uav_heap(descriptor.ptr, device, feedback, NULL, &uav_desc);
-}
-
-static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints1(d3d12_device_iface *iface,
-        const D3D12_RESOURCE_DESC1 *desc, UINT first_sub_resource, UINT sub_resource_count,
-        UINT64 base_offset, D3D12_PLACED_SUBRESOURCE_FOOTPRINT *layouts, UINT *row_counts,
-        UINT64 *row_sizes, UINT64 *total_bytes)
-{
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    static const struct vkd3d_format vkd3d_format_unknown
-            = {DXGI_FORMAT_UNKNOWN, VK_FORMAT_UNDEFINED, 1, 1, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT, 1};
-
-    unsigned int i, sub_resource_idx, row_count, row_size, row_pitch;
-    unsigned int num_subresources_per_plane, plane_idx;
-    struct vkd3d_format_footprint plane_footprint;
-    unsigned int num_planes, num_subresources;
-    const struct vkd3d_format *format;
-    uint64_t offset, size, total;
-    VkExtent3D extent;
-
-    TRACE("iface %p, desc %p, first_sub_resource %u, sub_resource_count %u, base_offset %#"PRIx64", "
-            "layouts %p, row_counts %p, row_sizes %p, total_bytes %p.\n",
-            iface, desc, first_sub_resource, sub_resource_count, base_offset,
-            layouts, row_counts, row_sizes, total_bytes);
-
-    if (layouts)
-        memset(layouts, 0xff, sizeof(*layouts) * sub_resource_count);
-    if (row_counts)
-        memset(row_counts, 0xff, sizeof(*row_counts) * sub_resource_count);
-    if (row_sizes)
-        memset(row_sizes, 0xff, sizeof(*row_sizes) * sub_resource_count);
-
-    total = ~(uint64_t)0;
-
-    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
-    {
-        format = &vkd3d_format_unknown;
-    }
-    else if (!(format = vkd3d_format_from_d3d12_resource_desc(device, desc, 0)))
-    {
-        WARN("Invalid format %#x.\n", desc->Format);
-        goto end;
-    }
-
-    if (FAILED(d3d12_resource_validate_desc(desc, 0, NULL, device)))
-    {
-        WARN("Invalid resource desc.\n");
-        goto end;
-    }
-
-    num_planes = format->plane_count;
-    num_subresources_per_plane = d3d12_resource_desc_get_sub_resource_count_per_plane(desc);
-    num_subresources = d3d12_resource_desc_get_sub_resource_count(device, desc);
-
-    if (first_sub_resource >= num_subresources
-            || sub_resource_count > num_subresources - first_sub_resource)
-    {
-        WARN("Invalid sub-resource range %u-%u for resource.\n", first_sub_resource, sub_resource_count);
-        goto end;
-    }
-
-    offset = 0;
-    total = 0;
-    for (i = 0; i < sub_resource_count; ++i)
-    {
-        sub_resource_idx = first_sub_resource + i;
-        extent = d3d12_resource_desc_get_subresource_extent(desc, format, sub_resource_idx);
-
-        plane_idx = sub_resource_idx / num_subresources_per_plane;
-        plane_footprint = vkd3d_format_footprint_for_plane(format, plane_idx);
-
-        extent.width = align(extent.width, plane_footprint.block_width);
-        extent.height = align(extent.height, plane_footprint.block_height);
-
-        row_count = extent.height / plane_footprint.block_height;
-        row_size = (extent.width / plane_footprint.block_width) * plane_footprint.block_byte_count;
-
-        /* For whatever reason, we need to use 512 bytes of alignment for depth-stencil formats.
-         * This is not documented, but it is observed behavior on both NV and WARP drivers.
-         * See test_get_copyable_footprints_planar(). */
-        row_pitch = align(row_size, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * num_planes);
-
-        if (layouts)
-        {
-            layouts[i].Offset = base_offset + offset;
-            layouts[i].Footprint.Format = plane_footprint.dxgi_format;
-            layouts[i].Footprint.Width = extent.width;
-            layouts[i].Footprint.Height = extent.height;
-            layouts[i].Footprint.Depth = extent.depth;
-            layouts[i].Footprint.RowPitch = row_pitch;
-        }
-        if (row_counts)
-            row_counts[i] = row_count;
-        if (row_sizes)
-            row_sizes[i] = row_size;
-
-        size = max(0, row_count - 1) * row_pitch + row_size;
-        size = max(0, extent.depth - 1) * align(size, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * num_planes) + size;
-
-        total = offset + size;
-        offset = align(total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-    }
-
-end:
-    if (total_bytes)
-        *total_bytes = total;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateShaderCacheSession(d3d12_device_iface *iface,
