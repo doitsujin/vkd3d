@@ -6822,10 +6822,58 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateHeap(d3d12_device_iface *ifa
     return d3d12_device_CreateHeap1(iface, desc, NULL, iid, heap);
 }
 
+static D3D12_RESOURCE_STATES vkd3d_barrier_layout_to_resource_state(D3D12_BARRIER_LAYOUT layout, D3D12_RESOURCE_FLAGS flags);
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource2(d3d12_device_iface *iface,
+    ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC1 *desc, D3D12_BARRIER_LAYOUT initial_layout,
+    const D3D12_CLEAR_VALUE *optimized_clear_value, UINT32 num_castable_formats,
+    const DXGI_FORMAT *castable_formats, REFIID iid, void **resource)
+{
+    struct d3d12_heap *heap_object = impl_from_ID3D12Heap(heap);
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    struct d3d12_resource *object;
+    HRESULT hr;
+
+    TRACE("iface %p, heap %p, heap_offset %#"PRIx64", desc %p, initial_layout %u, optimized_clear_value %p, "
+            "num_castable_formats %u, castable_formats %p, iid %s, resource %p stub!\n", iface,
+            heap, heap_offset, desc, initial_layout, optimized_clear_value, num_castable_formats,
+            castable_formats, debugstr_guid(iid), resource);
+
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && initial_layout != D3D12_BARRIER_LAYOUT_UNDEFINED)
+    {
+        WARN("Using non-undefined layout for buffer. This is not allowed.\n");
+        return E_INVALIDARG;
+    }
+
+    if (FAILED(hr = d3d12_resource_create_placed(device, desc, heap_object,
+            heap_offset, vkd3d_barrier_layout_to_resource_state(initial_layout, desc->Flags),
+            optimized_clear_value, num_castable_formats, castable_formats, &object)))
+        return hr;
+
+    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
+}
+
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource1(d3d12_device_iface *iface,
         ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC1 *resource_desc,
         D3D12_RESOURCE_STATES initial_state, const D3D12_CLEAR_VALUE *optimized_clear_value,
-        REFIID riid, void **resource);
+        REFIID iid, void **resource)
+{
+    struct d3d12_heap *heap_object = impl_from_ID3D12Heap(heap);
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    struct d3d12_resource *object;
+    HRESULT hr;
+
+    TRACE("iface %p, heap %p, heap_offset %#"PRIx64", desc %p, initial_state %#x, "
+            "optimized_clear_value %p, iid %s, resource %p.\n",
+            iface, heap, heap_offset, resource_desc, initial_state,
+            optimized_clear_value, debugstr_guid(iid), resource);
+
+    if (FAILED(hr = d3d12_resource_create_placed(device, resource_desc, heap_object,
+            heap_offset, initial_state, optimized_clear_value, 0, NULL, &object)))
+        return hr;
+
+    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
+}
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource(d3d12_device_iface *iface,
         ID3D12Heap *heap, UINT64 heap_offset,
@@ -8433,28 +8481,6 @@ static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourc
     return d3d12_device_GetResourceAllocationInfo3(iface, info, visible_mask, count, resource_descs, NULL, NULL, resource_infos);
 }
 
-static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource1(d3d12_device_iface *iface,
-        ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC1 *resource_desc,
-        D3D12_RESOURCE_STATES initial_state, const D3D12_CLEAR_VALUE *optimized_clear_value,
-        REFIID iid, void **resource)
-{
-    struct d3d12_heap *heap_object = impl_from_ID3D12Heap(heap);
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    struct d3d12_resource *object;
-    HRESULT hr;
-
-    TRACE("iface %p, heap %p, heap_offset %#"PRIx64", desc %p, initial_state %#x, "
-            "optimized_clear_value %p, iid %s, resource %p.\n",
-            iface, heap, heap_offset, resource_desc, initial_state,
-            optimized_clear_value, debugstr_guid(iid), resource);
-
-    if (FAILED(hr = d3d12_resource_create_placed(device, resource_desc, heap_object,
-            heap_offset, initial_state, optimized_clear_value, 0, NULL, &object)))
-        return hr;
-
-    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
-}
-
 static void d3d12_device_create_sampler_feedback_desc(D3D12_UNORDERED_ACCESS_VIEW_DESC *uav_desc,
         struct d3d12_resource *feedback)
 {
@@ -8655,35 +8681,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateCommittedResource3(d3d12_dev
             *resource = NULL;
         return hr;
     }
-
-    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
-}
-
-static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource2(d3d12_device_iface *iface,
-    ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC1 *desc, D3D12_BARRIER_LAYOUT initial_layout,
-    const D3D12_CLEAR_VALUE *optimized_clear_value, UINT32 num_castable_formats, 
-    const DXGI_FORMAT *castable_formats, REFIID iid, void **resource)
-{
-    struct d3d12_heap *heap_object = impl_from_ID3D12Heap(heap);
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    struct d3d12_resource *object;
-    HRESULT hr;
-
-    TRACE("iface %p, heap %p, heap_offset %#"PRIx64", desc %p, initial_layout %u, optimized_clear_value %p, "
-            "num_castable_formats %u, castable_formats %p, iid %s, resource %p stub!\n", iface,
-            heap, heap_offset, desc, initial_layout, optimized_clear_value, num_castable_formats,
-            castable_formats, debugstr_guid(iid), resource);
-
-    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && initial_layout != D3D12_BARRIER_LAYOUT_UNDEFINED)
-    {
-        WARN("Using non-undefined layout for buffer. This is not allowed.\n");
-        return E_INVALIDARG;
-    }
-
-    if (FAILED(hr = d3d12_resource_create_placed(device, desc, heap_object,
-            heap_offset, vkd3d_barrier_layout_to_resource_state(initial_layout, desc->Flags),
-            optimized_clear_value, num_castable_formats, castable_formats, &object)))
-        return hr;
 
     return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, iid, resource);
 }
