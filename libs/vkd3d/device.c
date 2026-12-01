@@ -4219,9 +4219,9 @@ bool d3d12_device_is_uma(struct d3d12_device *device, bool *coherent)
 
     for (i = 0; i < device->memory_properties.memoryTypeCount; ++i)
     {
-		/* Ignore these types. We never use them and they won't be HOST_VISIBLE. */
-		if (device->memory_properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)
-			continue;
+        /* Ignore these types. We never use them and they won't be HOST_VISIBLE. */
+        if (device->memory_properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)
+            continue;
 
         if (!(device->memory_properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
             return false;
@@ -5496,7 +5496,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
         case D3D12_FEATURE_PREDICATION:
         {
             /* Unknown what this is referring to. It was added in same agiltitysdk as AV1, so might be video related.
-			 * Native runtime returns E_NOTIMPL here *shrug* */
+             * Native runtime returns E_NOTIMPL here *shrug* */
             FIXME("Unexpected call to D3D12_FEATURE_PREDICATION. This is completely undocumented it seems.\n");
             return E_NOTIMPL;
         }
@@ -5504,7 +5504,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
         case D3D12_FEATURE_HARDWARE_COPY:
         {
             /* Unknown what this is referring to. It was added in same agiltitysdk as AV1, so might be video related.
-			 * Native runtime returns E_NOTIMPL here *shrug* */
+             * Native runtime returns E_NOTIMPL here *shrug* */
             FIXME("Unexpected call for D3D12_FEATURE_HARDWARE_COPY. This is completely undocumented it seems.\n");
             return E_NOTIMPL;
         }
@@ -5536,7 +5536,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
             }
 
             /* We ignore the DXIL hash, which this is supposed to be for.
-			 * It's only documented in the hlsl proposals repo ?!?!? */
+             * It's only documented in the hlsl proposals repo ?!?!? */
             data->Supported = TRUE;
             return S_OK;
         }
@@ -5546,7 +5546,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
             if (feature_data_size != sizeof(D3D12_FEATURE_DATA_SHADERCACHE_ABI_SUPPORT))
                 return E_INVALIDARG;
 
-		    /* Rather than signaling missing support in the output struct, E_FAIL is supposed to be returned. */
+            /* Rather than signaling missing support in the output struct, E_FAIL is supposed to be returned. */
             return E_FAIL;
 
         case D3D12_FEATURE_BARRIER_LAYOUT:
