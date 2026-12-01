@@ -3732,7 +3732,7 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
             || IsEqualGUID(riid, &IID_ID3D12Object)
             || IsEqualGUID(riid, &IID_IUnknown))
     {
-        ID3D12Device15_AddRef(iface);
+        ID3D12Device16_AddRef(iface);
         *object = iface;
         return S_OK;
     }
@@ -4613,6 +4613,14 @@ static bool d3d12_barrier_layout_is_supported(D3D12_COMMAND_LIST_TYPE type, D3D1
 #undef find_in_list
 
     return true;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport1(d3d12_device_iface *iface,
+        D3D12_FEATURE feature, void *feature_data, UINT feature_data_size, UINT sdk_version)
+{
+    FIXME("iface %p, feature %u, feature_data %p, feature_data_size %u, sdk_version %u stub!\n",
+        iface, feature, feature_data, feature_data_size, sdk_version);
+    return E_NOTIMPL;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_iface *iface,
@@ -6577,6 +6585,16 @@ static void STDMETHODCALLTYPE d3d12_device_CopyDescriptorsSimple_default(d3d12_d
     }
 }
 
+static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo4(d3d12_device_iface *iface,
+        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT num_descs, const D3D12_RESOURCE_DESC2 *descs,
+        const UINT32 *num_castable_formats, const DXGI_FORMAT *const *castable_formats, D3D12_RESOURCE_ALLOCATION_INFO1 *allocation_infos)
+{
+    FIXME("iface %p, info %p, visible_mask 0x%08x, num_descs %u, descs %p, "
+            "num_castable_formats %p, castable_formats %p, allocation_infos %p stub!\n",
+            iface, info, visible_mask, num_descs, descs, num_castable_formats, castable_formats, allocation_infos);
+    return info;
+}
+
 static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo3(d3d12_device_iface *iface,
         D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
         const UINT32 *p_num_castable_formats, const DXGI_FORMAT * const *pp_castable_formats,
@@ -6872,6 +6890,18 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateHeap(d3d12_device_iface *ifa
 }
 
 static D3D12_RESOURCE_STATES vkd3d_barrier_layout_to_resource_state(D3D12_BARRIER_LAYOUT layout, D3D12_RESOURCE_FLAGS flags);
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource3(d3d12_device_iface *iface,
+        ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC2 *desc, D3D12_BARRIER_LAYOUT initial_layout,
+        const D3D12_CLEAR_VALUE * optimized_clear_value, UINT32 num_castable_formats, const DXGI_FORMAT *castable_formats,
+        REFIID riid, void **resource)
+{
+    FIXME("iface %p, heap %p, heap_offset %#"PRIx64", desc %p, initial_layout %u, optimized_clear_value %p, "
+            "num_castable_formats %u, castable_formats %p, iid %s, resource %p stub!\n", iface,
+            heap, heap_offset, desc, initial_layout, optimized_clear_value, num_castable_formats,
+            castable_formats, debugstr_guid(riid), resource);
+    return E_NOTIMPL;
+}
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePlacedResource2(d3d12_device_iface *iface,
     ID3D12Heap *heap, UINT64 heap_offset, const D3D12_RESOURCE_DESC1 *desc, D3D12_BARRIER_LAYOUT initial_layout,
@@ -7502,6 +7532,16 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_GetDeviceRemovedReason(d3d12_devic
     TRACE("iface %p.\n", iface);
 
     return d3d12_device_removed_reason(device);
+}
+
+static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints2(d3d12_device_iface *iface,
+        const D3D12_RESOURCE_DESC2 *desc, UINT first_sub_resource, UINT sub_resource_count, UINT64 base_offset,
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT *layouts, UINT *row_counts, UINT64 *row_sizes, UINT64 *total_bytes)
+{
+    FIXME("iface %p, desc %p, first_sub_resource %u, sub_resource_count %u, base_offset %#"PRIx64", "
+            "layouts %p, row_counts %p, row_sizes %p, total_bytes %p stub!\n",
+            iface, desc, first_sub_resource, sub_resource_count, base_offset,
+            layouts, row_counts, row_sizes, total_bytes);
 }
 
 static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints1(d3d12_device_iface *iface,
@@ -8574,6 +8614,20 @@ static D3D12_RESOURCE_STATES vkd3d_barrier_layout_to_resource_state(D3D12_BARRIE
     }
 }
 
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreateCommittedResource4(d3d12_device_iface *iface,
+        const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, const D3D12_RESOURCE_DESC2 *desc,
+        D3D12_BARRIER_LAYOUT initial_layout, const D3D12_CLEAR_VALUE *optimized_clear_value,
+        ID3D12ProtectedResourceSession *protected_session, UINT32 num_castable_formats,
+        const DXGI_FORMAT *castable_formats, REFIID riid, void **resource)
+{
+    FIXME("iface %p, heap_properties %p, heap_flags %u, desc %p, initial_layout %u, "
+            "optimized_clear_value %p, protected_session %p, num_castable_formats %u, "
+            "castable_formats %p, iid %s, resource %p stub!\n", iface,
+            heap_properties, heap_flags, desc, initial_layout, optimized_clear_value,
+            protected_session, num_castable_formats, castable_formats, debugstr_guid(riid), resource);
+    return E_NOTIMPL;
+}
+
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateCommittedResource3(d3d12_device_iface *iface,
     const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, 
     const D3D12_RESOURCE_DESC1 *desc, D3D12_BARRIER_LAYOUT initial_layout,
@@ -8640,7 +8694,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateShaderResourceView(
 
     /* Don't want to create a million new vtable variants just for this ... */
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateShaderResourceView(iface, resource, desc, DestDescriptor);
+    ID3D12Device16_CreateShaderResourceView(iface, resource, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8653,7 +8707,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateUnorderedAccessView(
     TRACE("iface %p, resource %p, counter %p, desc %p, DestDescriptor #%zx\n",
             iface, resource, counter, desc, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateUnorderedAccessView(iface, resource, counter, desc, DestDescriptor);
+    ID3D12Device16_CreateUnorderedAccessView(iface, resource, counter, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8664,7 +8718,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateConstantBufferView(
     TRACE("iface %p, desc %p, DestDescriptor #%zx\n",
             iface, desc, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateConstantBufferView(iface, desc, DestDescriptor);
+    ID3D12Device16_CreateConstantBufferView(iface, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8676,7 +8730,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateSampler2(
     TRACE("iface %p, pDesc %p, DestDescriptor #%zx\n",
             iface, desc, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateSampler2(iface, desc, DestDescriptor);
+    ID3D12Device16_CreateSampler2(iface, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8689,7 +8743,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateRenderTargetView(
     TRACE("iface %p, pResource %p, pDesc %p, DestDescriptor #%zx\n",
             iface, resource, desc, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateRenderTargetView(iface, resource, desc, DestDescriptor);
+    ID3D12Device16_CreateRenderTargetView(iface, resource, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8702,7 +8756,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateDepthStencilView(
     TRACE("iface %p, resource %p, desc %p, DestDescriptor #%zx\n",
             iface, resource, desc, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateDepthStencilView(iface, resource, desc, DestDescriptor);
+    ID3D12Device16_CreateDepthStencilView(iface, resource, desc, DestDescriptor);
     return S_OK;
 }
 
@@ -8715,7 +8769,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_TryCreateSamplerFeedbackUnorderedA
     TRACE("iface %p, target %p, feedback %p, DestDescriptor #%zx\n",
             iface, target, feedback, (size_t)DestDescriptor.ptr);
     FIXME_ONCE("Incomplete validation\n");
-    ID3D12Device15_CreateSamplerFeedbackUnorderedAccessView(iface, target, feedback, DestDescriptor);
+    ID3D12Device16_CreateSamplerFeedbackUnorderedAccessView(iface, target, feedback, DestDescriptor);
     return S_OK;
 }
 
@@ -8729,9 +8783,45 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_ResolveQueryData(
     return d3d12_query_heap_resolve_cpu(heap, type, index, count, data);
 }
 
+static HRESULT STDMETHODCALLTYPE d3d12_device_GetTextureLayoutCount(d3d12_device_iface *iface,
+        const D3D12_TEXTURE_LAYOUT_FILTER *filter, UINT *num_guids)
+{
+    FIXME("iface %p, filter %p, num_guids %p stub!\n", iface, filter, num_guids);
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_GetTextureLayouts(d3d12_device_iface *iface,
+        const D3D12_TEXTURE_LAYOUT_FILTER *filter, UINT num_guids, GUID *guids)
+{
+    FIXME("iface %p, filter %p, num_guids %u, guids %p stub!\n", iface, filter, num_guids, guids);
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_GetRowMajorTextureLayoutInfo(d3d12_device_iface *iface,
+        const D3D12_RESOURCE_DESC2 *desc, UINT first_subresource, UINT num_subresources, D3D12_ROW_MAJOR_TEXTURE_LAYOUT_INFO *layout_info)
+{
+    FIXME_ONCE("iface %p, desc %p, first_subresource %u, num_subresources %u, layout_info %p stub!\n",
+            iface, desc, first_subresource, num_subresources, layout_info);
+    return E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreateShaderCacheSession1(d3d12_device_iface *iface,
+        const D3D12_SHADER_CACHE_SESSION_DESC1 *desc, REFIID riid, void **session)
+{
+    FIXME("iface %p, desc %p, riid %s, session %p stub!\n", iface, desc, debugstr_guid(riid), session);
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_DeleteShaderCache(d3d12_device_iface *iface,
+        const D3D12_SHADER_CACHE_SESSION_DESC1 *desc)
+{
+    FIXME("iface %p, desc %p stub!\n", iface, desc);
+    return E_NOTIMPL;
+}
+
 /* Gotta love C sometimes ... :') */
 #define VKD3D_DECLARE_D3D12_DEVICE_VARIANT(name, create_desc, copy_desc_variant) \
-CONST_VTBL struct ID3D12Device15Vtbl d3d12_device_vtbl_##name = \
+CONST_VTBL struct ID3D12Device16Vtbl d3d12_device_vtbl_##name = \
 { \
     /* IUnknown methods */ \
     d3d12_device_QueryInterface, \
@@ -8845,6 +8935,17 @@ CONST_VTBL struct ID3D12Device15Vtbl d3d12_device_vtbl_##name = \
     d3d12_device_TryCreateSamplerFeedbackUnorderedAccessView, \
     d3d12_device_CreateQueryHeap1, \
     d3d12_device_ResolveQueryData, \
+    /* ID3D12Device16 methods */ \
+    d3d12_device_GetTextureLayoutCount, \
+    d3d12_device_GetTextureLayouts, \
+    d3d12_device_CreateCommittedResource4, \
+    d3d12_device_CreatePlacedResource3, \
+    d3d12_device_GetResourceAllocationInfo4, \
+    d3d12_device_GetCopyableFootprints2, \
+    d3d12_device_GetRowMajorTextureLayoutInfo, \
+    d3d12_device_CreateShaderCacheSession1, \
+    d3d12_device_DeleteShaderCache, \
+    d3d12_device_CheckFeatureSupport1, \
 }
 
 VKD3D_DECLARE_D3D12_DEVICE_VARIANT(default, default, default);
