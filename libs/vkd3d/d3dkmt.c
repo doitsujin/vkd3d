@@ -149,7 +149,7 @@ void d3d12_resource_open_export_kmt(struct d3d12_resource *resource, struct d3d1
 
         desc.d3d11.dxgi.size = sizeof(desc.d3d11);
         desc.d3d11.dxgi.nt_shared = 1;
-        desc.desc1 = resource->desc;
+        desc.desc1 = ID3D12Resource2_GetDesc1(&resource->ID3D12Resource_iface);
 
         if (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
         {
@@ -207,7 +207,7 @@ void d3d12_resource_close_export_kmt(struct d3d12_resource *resource, struct d3d
     }
 }
 
-HRESULT d3d12_device_open_resource_descriptor(struct d3d12_device *device, HANDLE handle, D3D12_RESOURCE_DESC1 *desc)
+HRESULT d3d12_device_open_resource_descriptor(struct d3d12_device *device, HANDLE handle, D3D12_RESOURCE_DESC2 *desc)
 {
     D3DKMT_DESTROYALLOCATION destroy = {0};
     union d3dkmt_desc d3dkmt = {0};
@@ -313,7 +313,7 @@ HRESULT d3d12_device_open_resource_descriptor(struct d3d12_device *device, HANDL
     if (size == sizeof(d3dkmt.d3d12) && d3dkmt.dxgi.size == sizeof(d3dkmt.d3d11) && (d3dkmt.dxgi.version == 0 || d3dkmt.dxgi.version == 4))
     {
         TRACE("Using D3D12 descriptor\n");
-        *desc = d3dkmt.d3d12.desc1;
+        d3d12_resource_promote_desc1(&d3dkmt.d3d12.desc1, desc);
         return S_OK;
     }
 

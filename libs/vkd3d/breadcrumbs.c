@@ -139,7 +139,7 @@ HRESULT vkd3d_breadcrumb_tracer_init(struct vkd3d_breadcrumb_tracer *tracer, str
 {
     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
     D3D12_HEAP_PROPERTIES heap_properties;
-    D3D12_RESOURCE_DESC1 resource_desc;
+    D3D12_RESOURCE_DESC2 resource_desc;
     VkMemoryPropertyFlags memory_props;
     HRESULT hr;
     int rc;
