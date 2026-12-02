@@ -1175,7 +1175,7 @@ struct vkd3d_format_compatibility_list
 };
 
 /* ID3D12Resource */
-typedef ID3D12Resource2 d3d12_resource_iface;
+typedef ID3D12Resource3 d3d12_resource_iface;
 
 struct d3d12_resource
 {
@@ -1187,6 +1187,8 @@ struct d3d12_resource
     D3D12_HEAP_PROPERTIES heap_properties;
     D3D12_HEAP_FLAGS heap_flags;
     UINT64 placed_alignment;
+    UINT32 castable_format_count;
+    DXGI_FORMAT *castable_formats;
     struct vkd3d_memory_allocation mem;
     struct vkd3d_memory_allocation private_mem;
     struct vkd3d_unique_resource res;
@@ -1297,9 +1299,9 @@ HRESULT d3d12_resource_create_reserved(struct d3d12_device *device,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         struct d3d12_resource **resource);
 
-static inline struct d3d12_resource *impl_from_ID3D12Resource2(ID3D12Resource2 *iface)
+static inline struct d3d12_resource *impl_from_ID3D12Resource3(ID3D12Resource3 *iface)
 {
-    extern CONST_VTBL struct ID3D12Resource2Vtbl d3d12_resource_vtbl;
+    extern CONST_VTBL struct ID3D12Resource3Vtbl d3d12_resource_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_resource_vtbl);
@@ -1308,7 +1310,7 @@ static inline struct d3d12_resource *impl_from_ID3D12Resource2(ID3D12Resource2 *
 
 static inline struct d3d12_resource *impl_from_ID3D12Resource(ID3D12Resource *iface)
 {
-    return impl_from_ID3D12Resource2((ID3D12Resource2 *)iface);
+    return impl_from_ID3D12Resource3((ID3D12Resource3 *)iface);
 }
 
 HRESULT vkd3d_allocate_device_memory(struct d3d12_device *device,
