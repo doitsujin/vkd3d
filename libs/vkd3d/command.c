@@ -9530,7 +9530,7 @@ VkImageSubresourceLayers vk_image_subresource_layers_from_d3d12(
 
 static void vk_buffer_image_copy_from_d3d12(VkBufferImageCopy2 *copy,
         const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint, unsigned int sub_resource_idx,
-        const D3D12_RESOURCE_DESC1 *image_desc, const struct vkd3d_format *src_format,
+        const D3D12_RESOURCE_DESC2 *image_desc, const struct vkd3d_format *src_format,
         const struct vkd3d_format *dst_format, const D3D12_BOX *src_box, unsigned int dst_x,
         unsigned int dst_y, unsigned int dst_z)
 {
@@ -9603,7 +9603,7 @@ static void vk_buffer_image_copy_from_d3d12(VkBufferImageCopy2 *copy,
 
 static void vk_image_buffer_copy_from_d3d12(VkBufferImageCopy2 *copy, VkDeviceSize *footprint_size,
         const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint, unsigned int sub_resource_idx,
-        const D3D12_RESOURCE_DESC1 *image_desc,
+        const D3D12_RESOURCE_DESC2 *image_desc,
         const struct vkd3d_format *src_format, const struct vkd3d_format *dst_format,
         const D3D12_BOX *src_box, unsigned int dst_x, unsigned int dst_y, unsigned int dst_z)
 {
@@ -9644,7 +9644,7 @@ static void vk_image_buffer_copy_from_d3d12(VkBufferImageCopy2 *copy, VkDeviceSi
 
 static bool vk_image_copy_from_d3d12(VkImageCopy2 *image_copy,
         unsigned int src_sub_resource_idx, unsigned int dst_sub_resource_idx,
-        const D3D12_RESOURCE_DESC1 *src_desc, const D3D12_RESOURCE_DESC1 *dst_desc,
+        const D3D12_RESOURCE_DESC2 *src_desc, const D3D12_RESOURCE_DESC2 *dst_desc,
         const struct vkd3d_format *src_format, const struct vkd3d_format *dst_format,
         const D3D12_BOX *src_box, unsigned int dst_x, unsigned int dst_y, unsigned int dst_z)
 {
@@ -10399,7 +10399,7 @@ static bool d3d12_command_list_init_copy_texture_region(struct d3d12_command_lis
     {
         VkExtent3D align = list->allocator->transfer_granularity;
         const struct vkd3d_format *validate_format = NULL;
-        const D3D12_RESOURCE_DESC1 *validate_desc = NULL;
+        const D3D12_RESOURCE_DESC2 *validate_desc = NULL;
         VkImageAspectFlags validate_aspects = 0;
 
         if (src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT ||
@@ -27077,7 +27077,7 @@ static HRESULT d3d12_command_signature_init_patch_commands_buffer(struct d3d12_c
         const struct vkd3d_patch_command *commands, size_t command_count)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
-    D3D12_RESOURCE_DESC1 buffer_desc;
+    D3D12_RESOURCE_DESC2 buffer_desc;
     D3D12_HEAP_PROPERTIES heap_info;
     HRESULT hr = S_OK;
     VkResult vr;
