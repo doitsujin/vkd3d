@@ -752,12 +752,10 @@ static HRESULT dxgi_vk_swap_chain_allocate_user_buffer(struct dxgi_vk_swap_chain
         const DXGI_SWAP_CHAIN_DESC1 *pDesc, struct d3d12_resource **ppResource)
 {
     struct d3d12_device *device = chain->queue->device;
-    D3D12_RESOURCE_DESC1 resource_desc;
+    D3D12_RESOURCE_DESC2 resource_desc;
     D3D12_HEAP_PROPERTIES heap_props;
 
     memset(&resource_desc, 0, sizeof(resource_desc));
-    memset(&heap_props, 0, sizeof(heap_props));
-
     resource_desc.Width = pDesc->Width;
     resource_desc.Height = pDesc->Height;
     resource_desc.Format = pDesc->Format;
@@ -769,6 +767,7 @@ static HRESULT dxgi_vk_swap_chain_allocate_user_buffer(struct dxgi_vk_swap_chain
     resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     resource_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
 
+    memset(&heap_props, 0, sizeof(heap_props));
     heap_props.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;

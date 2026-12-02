@@ -365,7 +365,7 @@ HRESULT vkd3d_shader_debug_ring_init(struct vkd3d_shader_debug_ring *ring,
 {
     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
     D3D12_HEAP_PROPERTIES heap_properties;
-    D3D12_RESOURCE_DESC1 resource_desc;
+    D3D12_RESOURCE_DESC2 resource_desc;
     VkMemoryPropertyFlags memory_props;
     char env[VKD3D_PATH_MAX];
 

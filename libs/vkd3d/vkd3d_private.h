@@ -1183,7 +1183,7 @@ struct d3d12_resource
     LONG refcount;
     LONG internal_refcount;
 
-    D3D12_RESOURCE_DESC1 desc;
+    D3D12_RESOURCE_DESC2 desc;
     D3D12_HEAP_PROPERTIES heap_properties;
     D3D12_HEAP_FLAGS heap_flags;
     UINT64 placed_alignment;
@@ -1246,7 +1246,7 @@ static inline VkImageLayout d3d12_resource_pick_layout(const struct d3d12_resour
 ULONG d3d12_resource_incref(struct d3d12_resource *resource);
 ULONG d3d12_resource_decref(struct d3d12_resource *resource);
 
-HRESULT d3d12_resource_validate_heap_properties(const D3D12_RESOURCE_DESC1 *desc,
+HRESULT d3d12_resource_validate_heap_properties(const D3D12_RESOURCE_DESC2 *desc,
         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_RESOURCE_STATES initial_state);
 
 struct vkd3d_cookie vkd3d_allocate_cookie(void);
@@ -1259,8 +1259,9 @@ static inline struct vkd3d_cookie vkd3d_null_cookie(void)
 }
 
 bool d3d12_resource_is_cpu_accessible(const struct d3d12_resource *resource);
-void d3d12_resource_promote_desc(const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_DESC1 *desc1);
-HRESULT d3d12_resource_validate_desc(const D3D12_RESOURCE_DESC1 *desc,
+void d3d12_resource_promote_desc(const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_DESC2 *desc2);
+void d3d12_resource_promote_desc1(const D3D12_RESOURCE_DESC1 *desc1, D3D12_RESOURCE_DESC2 *desc2);
+HRESULT d3d12_resource_validate_desc(const D3D12_RESOURCE_DESC2 *desc,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         struct d3d12_device *device);
 VkImageSubresource d3d12_resource_get_vk_subresource(const struct d3d12_resource *resource,
@@ -1278,20 +1279,20 @@ VkImageLayout vk_image_layout_from_d3d12_resource_state(
         struct d3d12_command_list *list, const struct d3d12_resource *resource, D3D12_RESOURCE_STATES state);
 UINT d3d12_plane_index_from_vk_aspect(VkImageAspectFlagBits aspect);
 
-HRESULT d3d12_resource_create_borrowed(struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc,
+HRESULT d3d12_resource_create_borrowed(struct d3d12_device *device, const D3D12_RESOURCE_DESC2 *desc,
         UINT64 vk_handle, struct d3d12_resource **resource);
-HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc,
+HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12_RESOURCE_DESC2 *desc,
         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, D3D12_RESOURCE_STATES initial_state,
         const D3D12_CLEAR_VALUE *optimized_clear_value,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         HANDLE shared_handle, struct d3d12_resource **resource);
-HRESULT d3d12_resource_create_placed(struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc,
+HRESULT d3d12_resource_create_placed(struct d3d12_device *device, const D3D12_RESOURCE_DESC2 *desc,
         struct d3d12_heap *heap, uint64_t heap_offset, D3D12_RESOURCE_STATES initial_state,
         const D3D12_CLEAR_VALUE *optimized_clear_value,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         struct d3d12_resource **resource);
 HRESULT d3d12_resource_create_reserved(struct d3d12_device *device,
-        const D3D12_RESOURCE_DESC1 *desc, D3D12_RESOURCE_STATES initial_state,
+        const D3D12_RESOURCE_DESC2 *desc, D3D12_RESOURCE_STATES initial_state,
         const D3D12_CLEAR_VALUE *optimized_clear_value,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         struct d3d12_resource **resource);
@@ -1320,11 +1321,11 @@ HRESULT vkd3d_allocate_internal_buffer_memory(struct d3d12_device *device, VkBuf
         struct vkd3d_device_memory_allocation *allocation);
 HRESULT vkd3d_create_buffer(struct d3d12_device *device,
         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags,
-        const D3D12_RESOURCE_DESC1 *desc, const char *tag, VkBuffer *vk_buffer);
+        const D3D12_RESOURCE_DESC2 *desc, const char *tag, VkBuffer *vk_buffer);
 HRESULT vkd3d_create_buffer_explicit_usage(struct d3d12_device *device,
         VkBufferUsageFlags2KHR vk_usage, VkDeviceSize vk_size, const char *tag, VkBuffer *vk_buffer);
 HRESULT vkd3d_get_image_allocation_info(struct d3d12_device *device,
-        const D3D12_RESOURCE_DESC1 *desc,
+        const D3D12_RESOURCE_DESC2 *desc,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
         D3D12_RESOURCE_ALLOCATION_INFO *allocation_info);
 
@@ -4414,7 +4415,7 @@ void vkd3d_breadcrumb_tracer_unregister_placed_resource(struct d3d12_heap *heap,
 static inline void vkd3d_breadcrumb_image(
         struct d3d12_command_list *list, const struct d3d12_resource *resource)
 {
-    const D3D12_RESOURCE_DESC1 *desc = &resource->desc;
+    const D3D12_RESOURCE_DESC2 *desc = &resource->desc;
     VKD3D_BREADCRUMB_TAG("ImageDesc [Cookie, DXGI_FORMAT, D3D12_RESOURCE_DIMENSION, width, height, DepthOrArraySize, MipLevels, Flags]");
     VKD3D_BREADCRUMB_COOKIE(resource->res.cookie.index);
     VKD3D_BREADCRUMB_AUX32(desc->Format);
@@ -6721,7 +6722,7 @@ HRESULT vkd3d_init_format_info(struct d3d12_device *device);
 void vkd3d_cleanup_format_info(struct d3d12_device *device);
 
 static inline const struct vkd3d_format *vkd3d_format_from_d3d12_resource_desc(
-        const struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc, DXGI_FORMAT view_format)
+        const struct d3d12_device *device, const D3D12_RESOURCE_DESC2 *desc, DXGI_FORMAT view_format)
 {
     return vkd3d_get_format(device, view_format ? view_format : desc->Format,
             desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
@@ -6780,12 +6781,12 @@ static inline bool d3d12_box_is_empty(const D3D12_BOX *box)
     return box->right <= box->left || box->bottom <= box->top || box->back <= box->front;
 }
 
-static inline unsigned int d3d12_resource_desc_get_layer_count(const D3D12_RESOURCE_DESC1 *desc)
+static inline unsigned int d3d12_resource_desc_get_layer_count(const D3D12_RESOURCE_DESC2 *desc)
 {
     return desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D ? desc->DepthOrArraySize : 1;
 }
 
-static inline VkExtent3D d3d12_resource_desc_get_vk_subresource_extent(const D3D12_RESOURCE_DESC1 *desc,
+static inline VkExtent3D d3d12_resource_desc_get_vk_subresource_extent(const D3D12_RESOURCE_DESC2 *desc,
         const struct vkd3d_format *format, const VkImageSubresourceLayers *subresource)
 {
     const struct vkd3d_format_footprint *footprint;
@@ -6853,7 +6854,7 @@ static inline VkOffset3D vkd3d_compute_texel_offset_from_blocks(VkOffset3D offse
     return offset;
 }
 
-static inline VkExtent3D d3d12_resource_desc_get_subresource_extent(const struct D3D12_RESOURCE_DESC1 *desc,
+static inline VkExtent3D d3d12_resource_desc_get_subresource_extent(const struct D3D12_RESOURCE_DESC2 *desc,
         const struct vkd3d_format *format, unsigned int subresource_idx)
 {
     VkImageSubresourceLayers vk_subresource = vk_image_subresource_layers_from_d3d12(
@@ -6867,18 +6868,18 @@ static inline VkExtent3D d3d12_resource_get_view_subresource_extent(const struct
     return d3d12_resource_desc_get_vk_subresource_extent(&resource->desc, resource->format, &vk_subresource);
 }
 
-static inline bool d3d12_resource_desc_is_sampler_feedback(const D3D12_RESOURCE_DESC1 *desc)
+static inline bool d3d12_resource_desc_is_sampler_feedback(const D3D12_RESOURCE_DESC2 *desc)
 {
     return desc->Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE ||
             desc->Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIP_REGION_USED_OPAQUE;
 }
 
-static inline unsigned int d3d12_resource_desc_get_active_level_count(const D3D12_RESOURCE_DESC1 *desc)
+static inline unsigned int d3d12_resource_desc_get_active_level_count(const D3D12_RESOURCE_DESC2 *desc)
 {
     return d3d12_resource_desc_is_sampler_feedback(desc) ? 1 : desc->MipLevels;
 }
 
-static inline VkExtent3D d3d12_resource_desc_get_active_feedback_extent(const D3D12_RESOURCE_DESC1 *desc,
+static inline VkExtent3D d3d12_resource_desc_get_active_feedback_extent(const D3D12_RESOURCE_DESC2 *desc,
         unsigned int mip_level)
 {
     VkImageSubresourceLayers vk_subresource;
@@ -6895,7 +6896,7 @@ static inline VkExtent3D d3d12_resource_desc_get_active_feedback_extent(const D3
     return result;
 }
 
-static inline VkExtent3D d3d12_resource_desc_get_padded_feedback_extent(const D3D12_RESOURCE_DESC1 *desc)
+static inline VkExtent3D d3d12_resource_desc_get_padded_feedback_extent(const D3D12_RESOURCE_DESC2 *desc)
 {
     const unsigned int ENCODED_REGION_ALIGNMENT = 16;
     unsigned int lsb_width, lsb_height;
@@ -6920,13 +6921,13 @@ static inline VkExtent3D d3d12_resource_desc_get_padded_feedback_extent(const D3
     return result;
 }
 
-static inline unsigned int d3d12_resource_desc_get_sub_resource_count_per_plane(const D3D12_RESOURCE_DESC1 *desc)
+static inline unsigned int d3d12_resource_desc_get_sub_resource_count_per_plane(const D3D12_RESOURCE_DESC2 *desc)
 {
     return d3d12_resource_desc_get_layer_count(desc) * desc->MipLevels;
 }
 
 static inline unsigned int d3d12_resource_desc_get_sub_resource_count(const struct d3d12_device *device,
-        const D3D12_RESOURCE_DESC1 *desc)
+        const D3D12_RESOURCE_DESC2 *desc)
 {
     const struct vkd3d_format *format = vkd3d_get_format(device, desc->Format, true);
     return d3d12_resource_desc_get_sub_resource_count_per_plane(desc) * (format ? format->plane_count : 1);
@@ -6950,7 +6951,7 @@ bool vkd3d_setup_texture_view(struct d3d12_device *device,
         const struct vkd3d_texture_view_desc *desc,
         struct vkd3d_texture_view_create_info *info);
 
-static inline uint32_t d3d12_resource_desc_default_alignment(const D3D12_RESOURCE_DESC1 *desc)
+static inline uint32_t d3d12_resource_desc_default_alignment(const D3D12_RESOURCE_DESC2 *desc)
 {
     return desc->SampleDesc.Count > 1 ?
            D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
