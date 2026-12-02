@@ -6554,12 +6554,13 @@ HRESULT STDMETHODCALLTYPE d3d12_command_list_QueryInterface(d3d12_command_list_i
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList8)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList9)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList10)
+            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList11)
             || IsEqualGUID(iid, &IID_ID3D12CommandList)
             || IsEqualGUID(iid, &IID_ID3D12DeviceChild)
             || IsEqualGUID(iid, &IID_ID3D12Object)
             || IsEqualGUID(iid, &IID_IUnknown))
     {
-        ID3D12GraphicsCommandList10_AddRef(iface);
+        ID3D12GraphicsCommandList11_AddRef(iface);
         *object = iface;
         return S_OK;
     }
@@ -7193,7 +7194,7 @@ static void d3d12_command_list_reset_api_state(struct d3d12_command_list *list,
     list->cbv_srv_uav_descriptors_view = NULL;
     list->vrs_image = NULL;
 
-    ID3D12GraphicsCommandList10_SetPipelineState(iface, initial_pipeline_state);
+    ID3D12GraphicsCommandList11_SetPipelineState(iface, initial_pipeline_state);
 }
 
 static void d3d12_command_list_reset_internal_state(struct d3d12_command_list *list)
@@ -23199,8 +23200,22 @@ static void STDMETHODCALLTYPE d3d12_command_list_DispatchGraph(
     d3d12_command_list_workgraph_dispatch(list, desc);
 }
 
+static void STDMETHODCALLTYPE d3d12_command_list_WaitBarrier(d3d12_command_list_iface *iface, UINT num_barriers,
+        const D3D12_BARRIER_GROUP *barriers, UINT num_fences, ID3D12Fence *const *fences, const UINT64 *fence_values)
+{
+    FIXME("iface %p, num_barriers %u, barriers %p, num_fences %u, fences %p, fence_values %p stub!\n",
+            iface, num_barriers, barriers, num_fences, fences, fence_values);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_SignalBarrier(d3d12_command_list_iface *iface, UINT num_barriers,
+        const D3D12_BARRIER_GROUP *barriers, ID3D12Fence *fence, UINT64 fence_value)
+{
+    FIXME("iface %p, num_barriers %u, barriers %p, fence %p, fence_value %"PRIu64" stub!\n",
+            iface, num_barriers, barriers, fence, fence_value);
+}
+
 #define VKD3D_DECLARE_D3D12_GRAPHICS_COMMAND_LIST_VARIANT(name, set_table_variant) \
-static CONST_VTBL struct ID3D12GraphicsCommandList10Vtbl d3d12_command_list_vtbl_##name = \
+static CONST_VTBL struct ID3D12GraphicsCommandList11Vtbl d3d12_command_list_vtbl_##name = \
 { \
     /* IUnknown methods */ \
     d3d12_command_list_QueryInterface, \
@@ -23303,6 +23318,9 @@ static CONST_VTBL struct ID3D12GraphicsCommandList10Vtbl d3d12_command_list_vtbl
     /* ID3D12GraphicsCommandList10 methods */ \
     d3d12_command_list_SetProgram, \
     d3d12_command_list_DispatchGraph, \
+    /* ID3D12GraphicsCommandList11 methods */ \
+    d3d12_command_list_WaitBarrier, \
+    d3d12_command_list_SignalBarrier, \
 }
 
 VKD3D_DECLARE_D3D12_GRAPHICS_COMMAND_LIST_VARIANT(default, default);
