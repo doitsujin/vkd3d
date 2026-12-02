@@ -2235,7 +2235,7 @@ static void d3d12_resource_set_name(struct d3d12_resource *resource, const char 
 static HRESULT STDMETHODCALLTYPE d3d12_resource_QueryInterface(d3d12_resource_iface *iface,
         REFIID riid, void **object)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
@@ -2245,12 +2245,13 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_QueryInterface(d3d12_resource_if
     if (IsEqualGUID(riid, &IID_ID3D12Resource)
             || IsEqualGUID(riid, &IID_ID3D12Resource1)
             || IsEqualGUID(riid, &IID_ID3D12Resource2)
+            || IsEqualGUID(riid, &IID_ID3D12Resource3)
             || IsEqualGUID(riid, &IID_ID3D12Pageable)
             || IsEqualGUID(riid, &IID_ID3D12DeviceChild)
             || IsEqualGUID(riid, &IID_ID3D12Object)
             || IsEqualGUID(riid, &IID_IUnknown))
     {
-        ID3D12Resource2_AddRef(iface);
+        ID3D12Resource3_AddRef(iface);
         *object = iface;
         return S_OK;
     }
@@ -2270,7 +2271,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_QueryInterface(d3d12_resource_if
 
 static ULONG STDMETHODCALLTYPE d3d12_resource_AddRef(d3d12_resource_iface *iface)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     unsigned int refcount = InterlockedIncrement(&resource->refcount);
 
     TRACE("%p increasing refcount to %u.\n", resource, refcount);
@@ -2397,7 +2398,7 @@ bool vkd3d_debug_control_has_out_of_spec_test_behavior(VKD3D_DEBUG_CONTROL_OUT_O
 
 static ULONG STDMETHODCALLTYPE d3d12_resource_Release(d3d12_resource_iface *iface)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     struct d3d12_device *device = resource->device;
     unsigned int refcount;
     bool retain;
@@ -2452,7 +2453,7 @@ static ULONG STDMETHODCALLTYPE d3d12_resource_Release(d3d12_resource_iface *ifac
 static HRESULT STDMETHODCALLTYPE d3d12_resource_GetPrivateData(d3d12_resource_iface *iface,
         REFGUID guid, UINT *data_size, void *data)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, guid %s, data_size %p, data %p.\n", iface, debugstr_guid(guid), data_size, data);
 
@@ -2462,7 +2463,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_GetPrivateData(d3d12_resource_if
 static HRESULT STDMETHODCALLTYPE d3d12_resource_SetPrivateData(d3d12_resource_iface *iface,
         REFGUID guid, UINT data_size, const void *data)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, guid %s, data_size %u, data %p.\n", iface, debugstr_guid(guid), data_size, data);
 
@@ -2473,7 +2474,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_SetPrivateData(d3d12_resource_if
 static HRESULT STDMETHODCALLTYPE d3d12_resource_SetPrivateDataInterface(d3d12_resource_iface *iface,
         REFGUID guid, const IUnknown *data)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, guid %s, data %p.\n", iface, debugstr_guid(guid), data);
 
@@ -2483,7 +2484,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_SetPrivateDataInterface(d3d12_re
 
 static HRESULT STDMETHODCALLTYPE d3d12_resource_SetName(d3d12_resource_iface *iface, LPCWSTR str)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     /* Disgusting workaround, but we've seen many titles screwing up their FSR implementation
      * with use-after-free. This is set right after resource creation. */
@@ -2505,7 +2506,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_SetName(d3d12_resource_iface *if
 
 static HRESULT STDMETHODCALLTYPE d3d12_resource_GetDevice(d3d12_resource_iface *iface, REFIID iid, void **device)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, iid %s, device %p.\n", iface, debugstr_guid(iid), device);
 
@@ -2530,7 +2531,7 @@ static bool d3d12_resource_texture_validate_map(struct d3d12_resource *resource)
 static HRESULT STDMETHODCALLTYPE d3d12_resource_Map(d3d12_resource_iface *iface, UINT sub_resource,
         const D3D12_RANGE *read_range, void **data)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     unsigned int sub_resource_count;
 
     TRACE("iface %p, sub_resource %u, read_range %p, data %p.\n",
@@ -2575,7 +2576,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_Map(d3d12_resource_iface *iface,
 static void STDMETHODCALLTYPE d3d12_resource_Unmap(d3d12_resource_iface *iface, UINT sub_resource,
         const D3D12_RANGE *written_range)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     unsigned int sub_resource_count;
 
     TRACE("iface %p, sub_resource %u, written_range %p.\n",
@@ -2592,7 +2593,7 @@ static void STDMETHODCALLTYPE d3d12_resource_Unmap(d3d12_resource_iface *iface, 
 static D3D12_RESOURCE_DESC * STDMETHODCALLTYPE d3d12_resource_GetDesc(d3d12_resource_iface *iface,
         D3D12_RESOURCE_DESC *resource_desc)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, resource_desc %p.\n", iface, resource_desc);
 
@@ -2611,7 +2612,7 @@ static D3D12_RESOURCE_DESC * STDMETHODCALLTYPE d3d12_resource_GetDesc(d3d12_reso
 
 static D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE d3d12_resource_GetGPUVirtualAddress(d3d12_resource_iface *iface)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, va #%"PRIx64"\n", iface, resource->res.va);
 
@@ -2622,7 +2623,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_WriteToSubresource(d3d12_resourc
         UINT dst_sub_resource, const D3D12_BOX *dst_box, const void *src_data,
         UINT src_row_pitch, UINT src_slice_pitch)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     struct vkd3d_subresource_layout *subresource_layout;
     struct d3d12_device *device = resource->device;
     struct vkd3d_format_footprint footprint;
@@ -2704,7 +2705,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_ReadFromSubresource(d3d12_resour
         void *dst_data, UINT dst_row_pitch, UINT dst_slice_pitch,
         UINT src_sub_resource, const D3D12_BOX *src_box)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
     struct vkd3d_subresource_layout *subresource_layout;
     struct vkd3d_format_footprint footprint;
     const struct vkd3d_format *format;
@@ -2774,7 +2775,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_ReadFromSubresource(d3d12_resour
 static HRESULT STDMETHODCALLTYPE d3d12_resource_GetHeapProperties(d3d12_resource_iface *iface,
         D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS *flags)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, heap_properties %p, flags %p.\n",
             iface, heap_properties, flags);
@@ -2818,7 +2819,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_resource_GetProtectedResourceSession(d3d1
 static D3D12_RESOURCE_DESC1 * STDMETHODCALLTYPE d3d12_resource_GetDesc1(d3d12_resource_iface *iface,
         D3D12_RESOURCE_DESC1 *resource_desc)
 {
-    struct d3d12_resource *resource = impl_from_ID3D12Resource2(iface);
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
 
     TRACE("iface %p, resource_desc %p.\n", iface, resource_desc);
 
@@ -2836,7 +2837,42 @@ static D3D12_RESOURCE_DESC1 * STDMETHODCALLTYPE d3d12_resource_GetDesc1(d3d12_re
     return resource_desc;
 }
 
-CONST_VTBL struct ID3D12Resource2Vtbl d3d12_resource_vtbl =
+static D3D12_RESOURCE_DESC2 * STDMETHODCALLTYPE d3d12_resource_GetDesc2(d3d12_resource_iface *iface,
+        D3D12_RESOURCE_DESC2 *resource_desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
+
+    TRACE("iface %p, resource_desc %p.\n", iface, resource_desc);
+
+    *resource_desc = resource->desc;
+    return resource_desc;
+}
+
+
+static UINT32 STDMETHODCALLTYPE d3d12_resource_GetCastableFormatsCount(d3d12_resource_iface *iface)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
+
+    TRACE("iface %p.\n", iface);
+
+    return resource->castable_format_count;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_resource_GetCastableFormats(d3d12_resource_iface *iface, DXGI_FORMAT* castable_formats)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource3(iface);
+
+    TRACE("iface %p, castable_formats %p.\n", iface, castable_formats);
+
+    if (!castable_formats)
+        return E_POINTER;
+
+    memcpy(castable_formats, resource->castable_formats,
+            resource->castable_format_count * sizeof(*castable_formats));
+    return S_OK;
+}
+
+CONST_VTBL struct ID3D12Resource3Vtbl d3d12_resource_vtbl =
 {
     /* IUnknown methods */
     d3d12_resource_QueryInterface,
@@ -2861,6 +2897,10 @@ CONST_VTBL struct ID3D12Resource2Vtbl d3d12_resource_vtbl =
     d3d12_resource_GetProtectedResourceSession,
     /* ID3D12Resource2 methods */
     d3d12_resource_GetDesc1,
+    /* ID3D12Resource3 methods */
+    d3d12_resource_GetDesc2,
+    d3d12_resource_GetCastableFormatsCount,
+    d3d12_resource_GetCastableFormats,
 };
 
 VkImageAspectFlags vk_image_aspect_flags_from_d3d12(
@@ -4015,6 +4055,7 @@ static void d3d12_resource_destroy(struct d3d12_resource *resource, struct d3d12
     if (resource->heap)
         d3d12_heap_decref(resource->heap);
 
+    vkd3d_free(resource->castable_formats);
     vkd3d_free(resource);
 }
 
@@ -4212,6 +4253,14 @@ static HRESULT d3d12_resource_create(struct d3d12_device *device, uint32_t flags
     if (heap_properties)
         object->heap_properties = *heap_properties;
     object->heap_flags = heap_flags;
+
+    object->castable_format_count = num_castable_formats;
+
+    if (num_castable_formats)
+    {
+        object->castable_formats = vkd3d_malloc(num_castable_formats * sizeof(*object->castable_formats));
+        memcpy(object->castable_formats, castable_formats, num_castable_formats * sizeof(*object->castable_formats));
+    }
 
     /* Compute subresource layouts for CPU-accessible images. CPU-accessible
      * heaps cannot be shared, so we do not need to consider that possibility. */

@@ -695,7 +695,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_GetImage(IDXGIVkSwapChain2 *
     TRACE("iface %p, BufferId %u.\n", iface, BufferId);
     if (BufferId >= chain->desc.BufferCount)
         return E_INVALIDARG;
-    return ID3D12Resource2_QueryInterface(&chain->user.backbuffers[BufferId]->ID3D12Resource_iface, riid, object);
+    return ID3D12Resource3_QueryInterface(&chain->user.backbuffers[BufferId]->ID3D12Resource_iface, riid, object);
 }
 
 static UINT STDMETHODCALLTYPE dxgi_vk_swap_chain_GetImageIndex(IDXGIVkSwapChain2 *iface)
@@ -816,7 +816,7 @@ static HRESULT dxgi_vk_swap_chain_reallocate_user_buffers(struct dxgi_vk_swap_ch
 
         /* We need to hold a private reference to the resource, not a public one. */
         vkd3d_resource_incref((ID3D12Resource *)&chain->user.backbuffers[i]->ID3D12Resource_iface);
-        ID3D12Resource2_Release(&chain->user.backbuffers[i]->ID3D12Resource_iface);
+        ID3D12Resource3_Release(&chain->user.backbuffers[i]->ID3D12Resource_iface);
 
         view_info.format = chain->user.backbuffers[i]->format->vk_format;
         view_info.image = chain->user.backbuffers[i]->res.vk_image;

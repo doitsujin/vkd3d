@@ -3177,7 +3177,7 @@ interface ID3D12Resource3 : ID3D12Resource2
 {
     D3D12_RESOURCE_DESC2 GetDesc2();
     UINT32 GetCastableFormatsCount();
-    HRESULT GetCastableFormats(DXGI_FORMAT* pCastableFormats);
+    HRESULT GetCastableFormats(DXGI_FORMAT* castable_formats);
 }
 
 [
