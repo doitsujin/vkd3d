@@ -6553,12 +6553,13 @@ HRESULT STDMETHODCALLTYPE d3d12_command_list_QueryInterface(d3d12_command_list_i
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList9)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList10)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList11)
+            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList12)
             || IsEqualGUID(iid, &IID_ID3D12CommandList)
             || IsEqualGUID(iid, &IID_ID3D12DeviceChild)
             || IsEqualGUID(iid, &IID_ID3D12Object)
             || IsEqualGUID(iid, &IID_IUnknown))
     {
-        ID3D12GraphicsCommandList11_AddRef(iface);
+        ID3D12GraphicsCommandList12_AddRef(iface);
         *object = iface;
         return S_OK;
     }
@@ -7192,7 +7193,7 @@ static void d3d12_command_list_reset_api_state(struct d3d12_command_list *list,
     list->cbv_srv_uav_descriptors_view = NULL;
     list->vrs_image = NULL;
 
-    ID3D12GraphicsCommandList11_SetPipelineState(iface, initial_pipeline_state);
+    ID3D12GraphicsCommandList12_SetPipelineState(iface, initial_pipeline_state);
 }
 
 static void d3d12_command_list_reset_internal_state(struct d3d12_command_list *list)
@@ -23208,8 +23209,83 @@ static void STDMETHODCALLTYPE d3d12_command_list_SignalBarrier(d3d12_command_lis
             iface, num_barriers, barriers, fence, fence_value);
 }
 
+static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegions(d3d12_command_list_iface *iface,
+        UINT num_regions, ID3D12Resource *const *dest_buffers, const UINT64 *dest_offsets,
+        ID3D12Resource *const *src_buffers, const UINT64 *src_offsets, const UINT64 *sizes)
+{
+    FIXME("iface %p, num_regions %u, dest_buffers %p, dest_offsets %p, src_buffers %p, src_offsets %p, sizes %p stub!\n",
+            iface, num_regions, dest_buffers, dest_offsets, src_buffers, src_offsets, sizes);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegions(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_TEXTURE_COPY_DESC *descs)
+{
+    FIXME("iface %p, num_descs %u, descs %p stub!\n", iface, num_descs, descs);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyResources(d3d12_command_list_iface *iface,
+        UINT num_resources, ID3D12Resource *const *dest_resources, ID3D12Resource *const *src_resources)
+{
+    FIXME("iface %p, num_resources %u, dest_resources %p, src_resources %p stub!\n",
+            iface, num_resources, dest_resources, src_resources);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyTilesAsync(d3d12_command_list_iface *iface,
+        ID3D12Resource* tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *tile_region_start_coordinate,
+        const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset, D3D12_TILE_COPY_FLAGS flags)
+{
+    FIXME("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
+            "buffer %p, buffer_offset %#"PRIx64", flags %#x stub!\n",
+            iface, tiled_resource, tile_region_start_coordinate, tile_region_size,
+            buffer, buffer_offset, flags);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegionAsync(d3d12_command_list_iface *iface,
+        ID3D12Resource *dest_resource, UINT dest_subresource, UINT dest_x, UINT dest_y, ID3D12Resource *src_resource,
+        UINT src_subresource, const D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE resolve_mode)
+{
+    FIXME("iface %p, dst_resource %p, dst_sub_resource_idx %u, dst_x %u, dst_y %u, "
+            "src_resource %p, src_sub_resource_idx %u, src_rect %p, format %#x, mode %#x stub!\n",
+            iface, dest_resource, dest_subresource, dest_x, dest_y, src_resource, src_subresource,
+            src_rect, format, resolve_mode);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryDataAsync(d3d12_command_list_iface *iface,
+        ID3D12QueryHeap *query_heap, D3D12_QUERY_TYPE type, UINT start_index, UINT num_queries, ID3D12Resource *dest_buffer,
+        UINT64 dest_offset)
+{
+    FIXME("iface %p, query_heap %p, type %#x, start_index %u num_queries %u, dest_buffer %p, dest_offset %"PRIu64" stub!\n",
+            iface, query_heap, type, start_index, num_queries, dest_buffer, dest_offset);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundDepthStencilView(d3d12_command_list_iface *iface,
+        D3D12_CLEAR_FLAGS clear_flags, FLOAT depth, UINT8 stencil, UINT num_regions, const D3D12_BOX *regions)
+{
+    FIXME("iface %p, clear_flags %#x, depth %f, stencil %#x, num_regions %u, regions %p stub!\n",
+            iface, clear_flags, depth, (unsigned int)stencil, num_regions, regions);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundRenderTargetViews(d3d12_command_list_iface *iface,
+        UINT render_target_mask, const D3D12_CLEAR_DATA *clear_values, const UINT *num_regions, const D3D12_BOX *const *regions)
+{
+    FIXME("iface %p, render_target_mask %#x, clear_values %p, num_regions %p, regions %p stub!\n",
+            iface, render_target_mask, clear_values, num_regions, regions);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ClearTextureSubresources(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_CLEAR_TEXTURE_DESC *clear_descs)
+{
+    FIXME("iface %p, num_descs %u, clear_descs %p stub!\n", iface, num_descs, clear_descs);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_FillBuffers(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_FILL_BUFFER_DESC *descs)
+{
+    FIXME("iface %p, num_descs %u, descs %p stub!\n", iface, num_descs, descs);
+}
+
 #define VKD3D_DECLARE_D3D12_GRAPHICS_COMMAND_LIST_VARIANT(name, set_table_variant) \
-static CONST_VTBL struct ID3D12GraphicsCommandList11Vtbl d3d12_command_list_vtbl_##name = \
+static CONST_VTBL struct ID3D12GraphicsCommandList12Vtbl d3d12_command_list_vtbl_##name = \
 { \
     /* IUnknown methods */ \
     d3d12_command_list_QueryInterface, \
@@ -23315,6 +23391,17 @@ static CONST_VTBL struct ID3D12GraphicsCommandList11Vtbl d3d12_command_list_vtbl
     /* ID3D12GraphicsCommandList11 methods */ \
     d3d12_command_list_WaitBarrier, \
     d3d12_command_list_SignalBarrier, \
+    /* ID3D12GraphicsCommandList12 methods */ \
+    d3d12_command_list_CopyBufferRegions, \
+    d3d12_command_list_CopyTextureRegions, \
+    d3d12_command_list_CopyResources, \
+    d3d12_command_list_CopyTilesAsync, \
+    d3d12_command_list_ResolveSubresourceRegionAsync, \
+    d3d12_command_list_ResolveQueryDataAsync, \
+    d3d12_command_list_ClearBoundDepthStencilView, \
+    d3d12_command_list_ClearBoundRenderTargetViews, \
+    d3d12_command_list_ClearTextureSubresources, \
+    d3d12_command_list_FillBuffers, \
 }
 
 VKD3D_DECLARE_D3D12_GRAPHICS_COMMAND_LIST_VARIANT(default, default);

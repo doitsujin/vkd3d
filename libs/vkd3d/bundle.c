@@ -287,13 +287,13 @@ static HRESULT STDMETHODCALLTYPE d3d12_bundle_QueryInterface(d3d12_command_list_
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList8)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList9)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList10)
-            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList11)
+            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandList12)
             || IsEqualGUID(iid, &IID_ID3D12CommandList)
             || IsEqualGUID(iid, &IID_ID3D12DeviceChild)
             || IsEqualGUID(iid, &IID_ID3D12Object)
             || IsEqualGUID(iid, &IID_IUnknown))
     {
-        ID3D12GraphicsCommandList11_AddRef(iface);
+        ID3D12GraphicsCommandList12_AddRef(iface);
         *object = iface;
         return S_OK;
     }
@@ -465,7 +465,7 @@ static void d3d12_bundle_exec_draw_instanced(d3d12_command_list_iface *list, con
 {
     const struct d3d12_draw_instanced_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_DrawInstanced(list, args->vertex_count,
+    ID3D12GraphicsCommandList12_DrawInstanced(list, args->vertex_count,
             args->instance_count, args->first_vertex, args->first_instance);
 }
 
@@ -502,7 +502,7 @@ static void d3d12_bundle_exec_draw_indexed_instanced(d3d12_command_list_iface *l
 {
     const struct d3d12_draw_indexed_instanced_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_DrawIndexedInstanced(list, args->index_count,
+    ID3D12GraphicsCommandList12_DrawIndexedInstanced(list, args->index_count,
             args->instance_count, args->first_index, args->vertex_offset,
             args->first_instance);
 }
@@ -537,7 +537,7 @@ static void d3d12_bundle_exec_dispatch(d3d12_command_list_iface *list, const voi
 {
     const struct d3d12_dispatch_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_Dispatch(list, args->x, args->y, args->z);
+    ID3D12GraphicsCommandList12_Dispatch(list, args->x, args->y, args->z);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_Dispatch(d3d12_command_list_iface *iface,
@@ -605,7 +605,7 @@ static void d3d12_bundle_exec_ia_set_primitive_topology(d3d12_command_list_iface
 {
     const struct d3d12_ia_set_primitive_topology_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_IASetPrimitiveTopology(list, args->topology);
+    ID3D12GraphicsCommandList12_IASetPrimitiveTopology(list, args->topology);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_IASetPrimitiveTopology(d3d12_command_list_iface *iface,
@@ -642,7 +642,7 @@ static void d3d12_bundle_exec_om_set_blend_factor(d3d12_command_list_iface *list
 {
     const struct d3d12_om_set_blend_factor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_OMSetBlendFactor(list, args->blend_factor);
+    ID3D12GraphicsCommandList12_OMSetBlendFactor(list, args->blend_factor);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_OMSetBlendFactor(d3d12_command_list_iface *iface,
@@ -670,7 +670,7 @@ static void d3d12_bundle_exec_om_set_stencil_ref(d3d12_command_list_iface *list,
 {
     const struct d3d12_om_set_stencil_ref_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_OMSetStencilRef(list, args->stencil_ref);
+    ID3D12GraphicsCommandList12_OMSetStencilRef(list, args->stencil_ref);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_OMSetStencilRef(d3d12_command_list_iface *iface,
@@ -695,7 +695,7 @@ static void d3d12_bundle_exec_set_pipeline_state(d3d12_command_list_iface *list,
 {
     const struct d3d12_set_pipeline_state_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetPipelineState(list, args->pipeline_state);
+    ID3D12GraphicsCommandList12_SetPipelineState(list, args->pipeline_state);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetPipelineState(d3d12_command_list_iface *iface,
@@ -739,7 +739,7 @@ static void d3d12_bundle_exec_set_compute_root_signature(d3d12_command_list_ifac
 {
     const struct d3d12_set_root_signature_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRootSignature(list, args->root_signature);
+    ID3D12GraphicsCommandList12_SetComputeRootSignature(list, args->root_signature);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRootSignature(d3d12_command_list_iface *iface,
@@ -758,7 +758,7 @@ static void d3d12_bundle_exec_set_graphics_root_signature(d3d12_command_list_ifa
 {
     const struct d3d12_set_root_signature_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRootSignature(list, args->root_signature);
+    ID3D12GraphicsCommandList12_SetGraphicsRootSignature(list, args->root_signature);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRootSignature(d3d12_command_list_iface *iface,
@@ -784,7 +784,7 @@ static void d3d12_bundle_exec_set_compute_root_descriptor_table(d3d12_command_li
 {
     const struct d3d12_set_root_descriptor_table_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRootDescriptorTable(list, args->parameter_index, args->base_descriptor);
+    ID3D12GraphicsCommandList12_SetComputeRootDescriptorTable(list, args->parameter_index, args->base_descriptor);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRootDescriptorTable(d3d12_command_list_iface *iface,
@@ -805,7 +805,7 @@ static void d3d12_bundle_exec_set_graphics_root_descriptor_table(d3d12_command_l
 {
     const struct d3d12_set_root_descriptor_table_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRootDescriptorTable(list, args->parameter_index, args->base_descriptor);
+    ID3D12GraphicsCommandList12_SetGraphicsRootDescriptorTable(list, args->parameter_index, args->base_descriptor);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRootDescriptorTable(d3d12_command_list_iface *iface,
@@ -834,7 +834,7 @@ static void d3d12_bundle_exec_set_compute_root_32bit_constant(d3d12_command_list
 {
     const struct d3d12_set_root_32bit_constant_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRoot32BitConstant(list, args->parameter_index, args->data, args->offset);
+    ID3D12GraphicsCommandList12_SetComputeRoot32BitConstant(list, args->parameter_index, args->data, args->offset);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRoot32BitConstant(d3d12_command_list_iface *iface,
@@ -856,7 +856,7 @@ static void d3d12_bundle_exec_set_graphics_root_32bit_constant(d3d12_command_lis
 {
     const struct d3d12_set_root_32bit_constant_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRoot32BitConstant(list, args->parameter_index, args->data, args->offset);
+    ID3D12GraphicsCommandList12_SetGraphicsRoot32BitConstant(list, args->parameter_index, args->data, args->offset);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRoot32BitConstant(d3d12_command_list_iface *iface,
@@ -887,7 +887,7 @@ static void d3d12_bundle_exec_set_compute_root_32bit_constants(d3d12_command_lis
 {
     const struct d3d12_set_root_32bit_constants_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRoot32BitConstants(list, args->parameter_index,
+    ID3D12GraphicsCommandList12_SetComputeRoot32BitConstants(list, args->parameter_index,
             args->constant_count, args->data, args->offset);
 }
 
@@ -915,7 +915,7 @@ static void d3d12_bundle_exec_set_graphics_root_32bit_constants(d3d12_command_li
 {
     const struct d3d12_set_root_32bit_constants_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRoot32BitConstants(list, args->parameter_index,
+    ID3D12GraphicsCommandList12_SetGraphicsRoot32BitConstants(list, args->parameter_index,
             args->constant_count, args->data, args->offset);
 }
 
@@ -950,7 +950,7 @@ static void d3d12_bundle_exec_set_compute_root_cbv(d3d12_command_list_iface *lis
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRootConstantBufferView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetComputeRootConstantBufferView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRootConstantBufferView(
@@ -971,7 +971,7 @@ static void d3d12_bundle_exec_set_graphics_root_cbv(d3d12_command_list_iface *li
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRootConstantBufferView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetGraphicsRootConstantBufferView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRootConstantBufferView(
@@ -992,7 +992,7 @@ static void d3d12_bundle_exec_set_compute_root_srv(d3d12_command_list_iface *lis
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRootShaderResourceView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetComputeRootShaderResourceView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRootShaderResourceView(
@@ -1013,7 +1013,7 @@ static void d3d12_bundle_exec_set_graphics_root_srv(d3d12_command_list_iface *li
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRootShaderResourceView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetGraphicsRootShaderResourceView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRootShaderResourceView(
@@ -1034,7 +1034,7 @@ static void d3d12_bundle_exec_set_compute_root_uav(d3d12_command_list_iface *lis
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetComputeRootUnorderedAccessView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetComputeRootUnorderedAccessView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetComputeRootUnorderedAccessView(
@@ -1055,7 +1055,7 @@ static void d3d12_bundle_exec_set_graphics_root_uav(d3d12_command_list_iface *li
 {
     const struct d3d12_set_root_descriptor_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetGraphicsRootUnorderedAccessView(list, args->parameter_index, args->address);
+    ID3D12GraphicsCommandList12_SetGraphicsRootUnorderedAccessView(list, args->parameter_index, args->address);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetGraphicsRootUnorderedAccessView(
@@ -1080,14 +1080,14 @@ struct d3d12_ia_set_index_buffer_command
 
 static void d3d12_bundle_exec_ia_set_index_buffer_null(d3d12_command_list_iface *list, const void *args_v)
 {
-    ID3D12GraphicsCommandList11_IASetIndexBuffer(list, NULL);
+    ID3D12GraphicsCommandList12_IASetIndexBuffer(list, NULL);
 }
 
 static void d3d12_bundle_exec_ia_set_index_buffer(d3d12_command_list_iface *list, const void *args_v)
 {
     const struct d3d12_ia_set_index_buffer_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_IASetIndexBuffer(list, &args->view);
+    ID3D12GraphicsCommandList12_IASetIndexBuffer(list, &args->view);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_IASetIndexBuffer(d3d12_command_list_iface *iface,
@@ -1122,7 +1122,7 @@ static void d3d12_bundle_exec_ia_set_vertex_buffers(d3d12_command_list_iface *li
 {
     const struct d3d12_ia_set_vertex_buffers_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_IASetVertexBuffers(list, args->start_slot, args->view_count, args->views);
+    ID3D12GraphicsCommandList12_IASetVertexBuffers(list, args->start_slot, args->view_count, args->views);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_IASetVertexBuffers(d3d12_command_list_iface *iface,
@@ -1237,7 +1237,7 @@ static void d3d12_bundle_exec_set_marker(d3d12_command_list_iface *list, const v
 {
     const struct d3d12_debug_marker_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetMarker(list, args->metadata, args->data, args->data_size);
+    ID3D12GraphicsCommandList12_SetMarker(list, args->metadata, args->data, args->data_size);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetMarker(d3d12_command_list_iface *iface,
@@ -1258,7 +1258,7 @@ static void d3d12_bundle_exec_begin_event(d3d12_command_list_iface *list, const 
 {
     const struct d3d12_debug_marker_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_BeginEvent(list, args->metadata, args->data, args->data_size);
+    ID3D12GraphicsCommandList12_BeginEvent(list, args->metadata, args->data, args->data_size);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_BeginEvent(d3d12_command_list_iface *iface,
@@ -1277,7 +1277,7 @@ static void STDMETHODCALLTYPE d3d12_bundle_BeginEvent(d3d12_command_list_iface *
 
 static void d3d12_bundle_exec_end_event(d3d12_command_list_iface *list, const void *args_v)
 {
-    ID3D12GraphicsCommandList11_EndEvent(list);
+    ID3D12GraphicsCommandList12_EndEvent(list);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_EndEvent(d3d12_command_list_iface *iface)
@@ -1304,7 +1304,7 @@ static void d3d12_bundle_exec_execute_indirect(d3d12_command_list_iface *list, c
 {
     const struct d3d12_execute_indirect_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_ExecuteIndirect(list, args->signature, args->max_count,
+    ID3D12GraphicsCommandList12_ExecuteIndirect(list, args->signature, args->max_count,
             args->arg_buffer, args->arg_offset, args->count_buffer, args->count_offset);
 }
 
@@ -1366,7 +1366,7 @@ static void d3d12_bundle_exec_om_set_depth_bounds(d3d12_command_list_iface *list
 {
     const struct d3d12_om_set_depth_bounds_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_OMSetDepthBounds(list, args->min, args->max);
+    ID3D12GraphicsCommandList12_OMSetDepthBounds(list, args->min, args->max);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_OMSetDepthBounds(d3d12_command_list_iface *iface,
@@ -1395,7 +1395,7 @@ static void d3d12_bundle_exec_set_sample_positions(d3d12_command_list_iface *lis
     const struct d3d12_set_sample_positions_command *args = args_v;
 
     /* The sample position array is non-const but does not get written to */
-    ID3D12GraphicsCommandList11_SetSamplePositions(list, args->sample_count,
+    ID3D12GraphicsCommandList12_SetSamplePositions(list, args->sample_count,
             args->pixel_count, (D3D12_SAMPLE_POSITION*)args->positions);
 }
 
@@ -1438,7 +1438,7 @@ static void d3d12_bundle_exec_set_view_instance_mask(d3d12_command_list_iface *l
 {
     const struct d3d12_set_view_instance_mask_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetViewInstanceMask(list, args->mask);
+    ID3D12GraphicsCommandList12_SetViewInstanceMask(list, args->mask);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetViewInstanceMask(d3d12_command_list_iface *iface, UINT mask)
@@ -1464,7 +1464,7 @@ static void d3d12_bundle_exec_write_buffer_immediate(d3d12_command_list_iface *l
 {
     const struct d3d12_write_buffer_immediate_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_WriteBufferImmediate(list, args->count, args->parameters, args->modes);
+    ID3D12GraphicsCommandList12_WriteBufferImmediate(list, args->count, args->parameters, args->modes);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_WriteBufferImmediate(d3d12_command_list_iface *iface,
@@ -1560,7 +1560,7 @@ static void d3d12_bundle_exec_set_pipeline_state1(d3d12_command_list_iface *list
 {
     const struct d3d12_set_pipeline_state1_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_SetPipelineState1(list, args->state_object);
+    ID3D12GraphicsCommandList12_SetPipelineState1(list, args->state_object);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_SetPipelineState1(d3d12_command_list_iface *iface,
@@ -1585,7 +1585,7 @@ static void d3d12_bundle_exec_dispatch_rays(d3d12_command_list_iface *list, cons
 {
     const struct d3d12_dispatch_rays_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_DispatchRays(list, &args->desc);
+    ID3D12GraphicsCommandList12_DispatchRays(list, &args->desc);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_DispatchRays(d3d12_command_list_iface *iface,
@@ -1611,14 +1611,14 @@ static void d3d12_bundle_exec_rs_set_shading_rate(d3d12_command_list_iface *list
 {
     const struct d3d12_rs_set_shading_rate_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_RSSetShadingRate(list, args->base, args->combiners);
+    ID3D12GraphicsCommandList12_RSSetShadingRate(list, args->base, args->combiners);
 }
 
 static void d3d12_bundle_exec_rs_set_shading_rate_base(d3d12_command_list_iface *list, const void *args_v)
 {
     const struct d3d12_rs_set_shading_rate_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_RSSetShadingRate(list, args->base, NULL);
+    ID3D12GraphicsCommandList12_RSSetShadingRate(list, args->base, NULL);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_RSSetShadingRate(d3d12_command_list_iface *iface,
@@ -1648,7 +1648,7 @@ static void d3d12_bundle_exec_rs_set_shading_rate_image(d3d12_command_list_iface
 {
     const struct d3d12_rs_set_shading_rate_image_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_RSSetShadingRateImage(list, args->image);
+    ID3D12GraphicsCommandList12_RSSetShadingRateImage(list, args->image);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_RSSetShadingRateImage(d3d12_command_list_iface *iface,
@@ -1667,7 +1667,7 @@ static void d3d12_bundle_exec_dispatch_mesh(d3d12_command_list_iface *list, cons
 {
     const struct d3d12_dispatch_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_DispatchMesh(list, args->x, args->y, args->z);
+    ID3D12GraphicsCommandList12_DispatchMesh(list, args->x, args->y, args->z);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_DispatchMesh(d3d12_command_list_iface *iface, UINT x, UINT y, UINT z)
@@ -1699,7 +1699,7 @@ static void d3d12_bundle_exec_om_set_front_and_back_stencil_ref(d3d12_command_li
 {
     const struct d3d12_om_set_front_and_back_stencil_ref_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_OMSetFrontAndBackStencilRef(list,
+    ID3D12GraphicsCommandList12_OMSetFrontAndBackStencilRef(list,
             args->stencil_ref_front, args->stencil_ref_back);
 }
 
@@ -1727,7 +1727,7 @@ static void d3d12_bundle_exec_rs_set_depth_bias(d3d12_command_list_iface *list, 
 {
     const struct d3d12_rs_set_depth_bias_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_RSSetDepthBias(list,
+    ID3D12GraphicsCommandList12_RSSetDepthBias(list,
             args->constant_factor, args->clamp, args->slope_factor);
 }
 
@@ -1766,7 +1766,7 @@ static void d3d12_bundle_exec_ia_set_index_buffer_strip_cut_value(d3d12_command_
 {
     const struct d3d12_ia_set_index_buffer_strip_cut_value_command *args = args_v;
 
-    ID3D12GraphicsCommandList11_IASetIndexBufferStripCutValue(list, args->strip_cut_value);
+    ID3D12GraphicsCommandList12_IASetIndexBufferStripCutValue(list, args->strip_cut_value);
 }
 
 static void STDMETHODCALLTYPE d3d12_bundle_IASetIndexBufferStripCutValue(d3d12_command_list_iface *iface, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE IBStripCutValue)
@@ -1794,7 +1794,164 @@ static void STDMETHODCALLTYPE d3d12_bundle_SignalBarrier(d3d12_command_list_ifac
             iface, num_barriers, barriers, fence, fence_value);
 }
 
-static CONST_VTBL struct ID3D12GraphicsCommandList11Vtbl d3d12_bundle_vtbl =
+static void STDMETHODCALLTYPE d3d12_bundle_CopyBufferRegions(d3d12_command_list_iface *iface,
+        UINT num_regions, ID3D12Resource *const *dest_buffers, const UINT64 *dest_offsets,
+        ID3D12Resource *const *src_buffers, const UINT64 *src_offsets, const UINT64 *sizes)
+{
+    WARN("iface %p, num_regions %u, dest_buffers %p, dest_offsets %p, src_buffers %p, src_offsets %p, sizes %p ignored!\n",
+            iface, num_regions, dest_buffers, dest_offsets, src_buffers, src_offsets, sizes);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_CopyTextureRegions(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_TEXTURE_COPY_DESC *descs)
+{
+    WARN("iface %p, num_descs %u, descs %p ignored!\n", iface, num_descs, descs);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_CopyResources(d3d12_command_list_iface *iface,
+        UINT num_resources, ID3D12Resource *const *dest_resources, ID3D12Resource *const *src_resources)
+{
+    WARN("iface %p, num_resources %u, dest_resources %p, src_resources %p ignored!\n",
+            iface, num_resources, dest_resources, src_resources);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_CopyTilesAsync(d3d12_command_list_iface *iface,
+        ID3D12Resource* tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *tile_region_start_coordinate,
+        const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset, D3D12_TILE_COPY_FLAGS flags)
+{
+    WARN("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
+            "buffer %p, buffer_offset %#"PRIx64", flags %#x ignored!\n",
+            iface, tiled_resource, tile_region_start_coordinate, tile_region_size,
+            buffer, buffer_offset, flags);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_ResolveSubresourceRegionAsync(d3d12_command_list_iface *iface,
+        ID3D12Resource *dest_resource, UINT dest_subresource, UINT dest_x, UINT dest_y, ID3D12Resource *src_resource,
+        UINT src_subresource, const D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE resolve_mode)
+{
+    WARN("iface %p, dst_resource %p, dst_sub_resource_idx %u, dst_x %u, dst_y %u, "
+            "src_resource %p, src_sub_resource_idx %u, src_rect %p, format %#x, mode %#x ignored!\n",
+            iface, dest_resource, dest_subresource, dest_x, dest_y, src_resource, src_subresource,
+            src_rect, format, resolve_mode);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_ResolveQueryDataAsync(d3d12_command_list_iface *iface,
+        ID3D12QueryHeap *query_heap, D3D12_QUERY_TYPE type, UINT start_index, UINT num_queries, ID3D12Resource *dest_buffer, UINT64 dest_offset)
+{
+    WARN("iface %p, query_heap %p, type %#x, start_index %u num_queries %u, dest_buffer %p, dest_offset %"PRIu64" ignored!\n",
+            iface, query_heap, type, start_index, num_queries, dest_buffer, dest_offset);
+}
+
+struct d3d12_clear_bound_dsv_command
+{
+    struct d3d12_bundle_command head;
+    D3D12_CLEAR_FLAGS clear_flags;
+    FLOAT depth;
+    UINT8 stencil;
+    UINT num_regions;
+    D3D12_BOX *regions;
+};
+
+static void d3d12_bundle_exec_clear_bound_depth_stencil_view(d3d12_command_list_iface *list, const void *args_v)
+{
+    const struct d3d12_clear_bound_dsv_command *args = args_v;
+
+    ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list,
+            args->clear_flags, args->depth, args->stencil, args->num_regions, args->regions);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_ClearBoundDepthStencilView(d3d12_command_list_iface *iface,
+        D3D12_CLEAR_FLAGS clear_flags, FLOAT depth, UINT8 stencil, UINT num_regions, const D3D12_BOX *regions)
+{
+    struct d3d12_bundle *bundle = impl_from_ID3D12GraphicsCommandList(iface);
+    struct d3d12_clear_bound_dsv_command *args;
+
+    TRACE("iface %p, clear_flags %#x, depth %f, stencil %#x, num_regions %u, regions %p.\n",
+            iface, clear_flags, depth, (unsigned int)stencil, num_regions, regions);
+
+    args = d3d12_bundle_add_command(bundle, &d3d12_bundle_exec_clear_bound_depth_stencil_view, sizeof(*args));
+    args->clear_flags = clear_flags;
+    args->depth = depth;
+    args->stencil = stencil;
+    args->num_regions = num_regions;
+    args->regions = NULL;
+
+    if (args->num_regions)
+    {
+        args->regions = d3d12_bundle_allocator_alloc_chunk_data(bundle->allocator, args->num_regions * sizeof(*args->regions));
+        memcpy(args->regions, regions, args->num_regions * sizeof(*args->regions));
+   }
+}
+
+struct d3d12_clear_bound_rtv_command
+{
+    struct d3d12_bundle_command head;
+    UINT rtv_mask;
+    D3D12_CLEAR_DATA clear_values[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT];
+    UINT num_regions[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT];
+    const D3D12_BOX *regions[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT];
+};
+
+static void d3d12_bundle_exec_clear_bound_render_target_views(d3d12_command_list_iface *list, const void *args_v)
+{
+    const struct d3d12_clear_bound_rtv_command *args = args_v;
+
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list,
+            args->rtv_mask, args->clear_values, args->num_regions, args->regions);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_ClearBoundRenderTargetViews(d3d12_command_list_iface *iface,
+        UINT render_target_mask, const D3D12_CLEAR_DATA *clear_values, const UINT *num_regions, const D3D12_BOX *const *regions)
+{
+    struct d3d12_bundle *bundle = impl_from_ID3D12GraphicsCommandList(iface);
+    struct d3d12_clear_bound_rtv_command *args;
+    D3D12_BOX *clear_regions;
+    unsigned int i;
+
+    TRACE("iface %p, render_target_mask %#x, clear_values %p, num_regions %p, regions %p.\n",
+            iface, render_target_mask, clear_values, num_regions, regions);
+
+    args = d3d12_bundle_add_command(bundle, &d3d12_bundle_exec_clear_bound_render_target_views, sizeof(*args));
+    args->rtv_mask = render_target_mask;
+
+    for (i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; i++)
+    {
+        if (render_target_mask & (1u << i))
+        {
+            args->clear_values[i] = clear_values[i];
+            args->num_regions[i] = num_regions ? num_regions[i] : 0u;
+
+            clear_regions = NULL;
+
+            if (args->num_regions[i])
+            {
+                clear_regions = d3d12_bundle_allocator_alloc_chunk_data(bundle->allocator, args->num_regions[i] * sizeof(*clear_regions));
+                memcpy(clear_regions, regions[i], args->num_regions[i] * sizeof(*clear_regions));
+            }
+
+            args->regions[i] = clear_regions;
+        }
+        else
+        {
+            args->num_regions[i] = 0;
+            args->regions[i] = NULL;
+        }
+    }
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_ClearTextureSubresources(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_CLEAR_TEXTURE_DESC *clear_descs)
+{
+    WARN("iface %p, num_descs %u, clear_descs %p ignored!\n", iface, num_descs, clear_descs);
+}
+
+static void STDMETHODCALLTYPE d3d12_bundle_FillBuffers(d3d12_command_list_iface *iface,
+        UINT num_descs, const D3D12_FILL_BUFFER_DESC *descs)
+{
+    WARN("iface %p, num_descs %u, descs %p ignored!\n", iface, num_descs, descs);
+}
+
+static CONST_VTBL struct ID3D12GraphicsCommandList12Vtbl d3d12_bundle_vtbl =
 {
     /* IUnknown methods */
     d3d12_bundle_QueryInterface,
@@ -1900,6 +2057,17 @@ static CONST_VTBL struct ID3D12GraphicsCommandList11Vtbl d3d12_bundle_vtbl =
     /* ID3D12GraphicsCommandList11 methods */
     d3d12_bundle_WaitBarrier,
     d3d12_bundle_SignalBarrier,
+    /* ID3D12GraphicsCommandList12 methods */
+    d3d12_bundle_CopyBufferRegions,
+    d3d12_bundle_CopyTextureRegions,
+    d3d12_bundle_CopyResources,
+    d3d12_bundle_CopyTilesAsync,
+    d3d12_bundle_ResolveSubresourceRegionAsync,
+    d3d12_bundle_ResolveQueryDataAsync,
+    d3d12_bundle_ClearBoundDepthStencilView,
+    d3d12_bundle_ClearBoundRenderTargetViews,
+    d3d12_bundle_ClearTextureSubresources,
+    d3d12_bundle_FillBuffers,
 };
 
 HRESULT d3d12_bundle_create(struct d3d12_device *device,
