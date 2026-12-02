@@ -6664,9 +6664,145 @@ static void STDMETHODCALLTYPE d3d12_device_CopyDescriptorsSimple_default(d3d12_d
     }
 }
 
+static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo3(d3d12_device_iface *iface,
+        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
+        const UINT32 *p_num_castable_formats, const DXGI_FORMAT * const *pp_castable_formats,
+        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device(iface);
+    uint64_t requested_alignment, resource_offset;
+    D3D12_RESOURCE_ALLOCATION_INFO resource_info;
+    bool hasMsaaResource = false;
+    unsigned int i;
+
+    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p.\n",
+            iface, info, visible_mask, count, resource_descs);
+
+    debug_ignored_node_mask(visible_mask);
+
+    info->SizeInBytes = 0;
+    info->Alignment = 1;
+
+    for (i = 0; i < count; i++)
+    {
+        const D3D12_RESOURCE_DESC1 *desc = &resource_descs[i];
+        const DXGI_FORMAT *p_castable_formats = NULL;
+        UINT num_castable_formats = 0;
+        hasMsaaResource |= desc->SampleDesc.Count > 1;
+
+        if (p_num_castable_formats)
+            num_castable_formats = p_num_castable_formats[i];
+        if (pp_castable_formats)
+            p_castable_formats = pp_castable_formats[i];
+
+        if (FAILED(d3d12_resource_validate_desc(desc, num_castable_formats, p_castable_formats, device)))
+        {
+            WARN("Invalid resource desc.\n");
+            goto invalid;
+        }
+
+        if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+        {
+            resource_info.SizeInBytes = desc->Width;
+
+            if (desc->Flags & D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT)
+                resource_info.Alignment = VKD3D_MIN_BUFFER_ALIGNMENT;
+            else
+                resource_info.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        }
+        else
+        {
+            if (FAILED(vkd3d_get_image_allocation_info(device, desc,
+                    num_castable_formats, p_castable_formats, &resource_info)))
+            {
+                WARN("Failed to get allocation info for texture.\n");
+                goto invalid;
+            }
+
+            if (!(desc->Flags & D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT))
+            {
+                requested_alignment = desc->Alignment ? desc->Alignment : d3d12_resource_desc_default_alignment(desc);
+                resource_info.Alignment = max(resource_info.Alignment, requested_alignment);
+            }
+        }
+
+        resource_info.SizeInBytes = align(resource_info.SizeInBytes, resource_info.Alignment);
+        resource_offset = align(info->SizeInBytes, resource_info.Alignment);
+
+        if (resource_infos)
+        {
+            resource_infos[i].Offset = resource_offset;
+            resource_infos[i].SizeInBytes = resource_info.SizeInBytes;
+            resource_infos[i].Alignment = resource_info.Alignment;
+        }
+
+        TRACE("Offset = %"PRIu64", size = %"PRIu64", alignment = %"PRIu64
+                ", desc: %"PRIu64" x %u x %u, levels %u, samples %u, dim %u, fmt #%x, align %"PRIu64", flags #%x.\n",
+                resource_offset, resource_info.SizeInBytes, resource_info.Alignment,
+                desc->Width, desc->Height, desc->DepthOrArraySize, desc->MipLevels, desc->SampleDesc.Count,
+                desc->Dimension, desc->Format, desc->Alignment, desc->Flags);
+
+        info->SizeInBytes = resource_offset + resource_info.SizeInBytes;
+        info->Alignment = max(info->Alignment, resource_info.Alignment);
+    }
+
+    info->SizeInBytes = align(info->SizeInBytes, info->Alignment);
+    TRACE("total size = %"PRIu64", alignment = %"PRIu64"\n", info->SizeInBytes, info->Alignment);
+    return info;
+
+invalid:
+    info->SizeInBytes = ~(uint64_t)0;
+
+    /* FIXME: Should we support D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT for small MSSA resources? */
+    if (hasMsaaResource)
+        info->Alignment = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+    else
+        info->Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+
+    return info;
+}
+
+static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo2(d3d12_device_iface *iface,
+        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
+        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
+{
+    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p.\n",
+            iface, info, visible_mask, count, resource_descs);
+
+    return d3d12_device_GetResourceAllocationInfo3(iface, info, visible_mask, count, resource_descs, NULL, NULL, resource_infos);
+}
+
 static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo1(d3d12_device_iface *iface,
         D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC *resource_descs,
-        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos);
+        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
+{
+    D3D12_RESOURCE_DESC1 local_descs[16];
+    D3D12_RESOURCE_DESC1 *desc1;
+    unsigned int i;
+
+    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p, resource_infos %p.\n",
+            iface, info, visible_mask, count, resource_descs, resource_infos);
+
+    if (count > ARRAY_SIZE(local_descs))
+        desc1 = vkd3d_malloc(sizeof(*desc1) * count);
+    else
+    {
+        /* Avoid a compiler warning */
+        memset(local_descs, 0, sizeof(local_descs));
+        desc1 = local_descs;
+    }
+
+
+    for (i = 0; i < count; i++)
+        d3d12_resource_promote_desc(&resource_descs[i], &desc1[i]);
+
+    d3d12_device_GetResourceAllocationInfo2(iface, info, visible_mask, count, desc1, resource_infos);
+
+    if (desc1 != local_descs)
+        vkd3d_free(desc1);
+
+    return info;
+}
 
 static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo(
         d3d12_device_iface *iface, D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask,
@@ -8037,42 +8173,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateProtectedResourceSession(d3d
     return E_NOTIMPL;
 }
 
-static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo2(d3d12_device_iface *iface,
-        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
-        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos);
-
-static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo1(d3d12_device_iface *iface,
-        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC *resource_descs,
-        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
-{
-    D3D12_RESOURCE_DESC1 local_descs[16];
-    D3D12_RESOURCE_DESC1 *desc1;
-    unsigned int i;
-
-    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p, resource_infos %p.\n",
-            iface, info, visible_mask, count, resource_descs, resource_infos);
-
-    if (count > ARRAY_SIZE(local_descs))
-        desc1 = vkd3d_malloc(sizeof(*desc1) * count);
-    else
-    {
-        /* Avoid a compiler warning */
-        memset(local_descs, 0, sizeof(local_descs));
-        desc1 = local_descs;
-    }
-
-
-    for (i = 0; i < count; i++)
-        d3d12_resource_promote_desc(&resource_descs[i], &desc1[i]);
-
-    d3d12_device_GetResourceAllocationInfo2(iface, info, visible_mask, count, desc1, resource_infos);
-
-    if (desc1 != local_descs)
-        vkd3d_free(desc1);
-
-    return info;
-}
-
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateLifetimeTracker(d3d12_device_iface *iface,
         ID3D12LifetimeOwner *owner, REFIID iid, void **tracker)
 {
@@ -8395,114 +8495,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateProtectedResourceSession1(d3
             iface, desc, debugstr_guid(riid), session);
 
     return E_NOTIMPL;
-}
-
-static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo3(d3d12_device_iface *iface,
-        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
-        const UINT32 *p_num_castable_formats, const DXGI_FORMAT * const *pp_castable_formats,
-        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
-{
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
-    uint64_t requested_alignment, resource_offset;
-    D3D12_RESOURCE_ALLOCATION_INFO resource_info;
-    bool hasMsaaResource = false;
-    unsigned int i;
-
-    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p.\n",
-            iface, info, visible_mask, count, resource_descs);
-
-    debug_ignored_node_mask(visible_mask);
-
-    info->SizeInBytes = 0;
-    info->Alignment = 1;
-
-    for (i = 0; i < count; i++)
-    {
-        const D3D12_RESOURCE_DESC1 *desc = &resource_descs[i];
-        const DXGI_FORMAT *p_castable_formats = NULL;
-        UINT num_castable_formats = 0;
-        hasMsaaResource |= desc->SampleDesc.Count > 1;
-
-        if (p_num_castable_formats)
-            num_castable_formats = p_num_castable_formats[i];
-        if (pp_castable_formats)
-            p_castable_formats = pp_castable_formats[i];
-
-        if (FAILED(d3d12_resource_validate_desc(desc, num_castable_formats, p_castable_formats, device)))
-        {
-            WARN("Invalid resource desc.\n");
-            goto invalid;
-        }
-
-        if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
-        {
-            resource_info.SizeInBytes = desc->Width;
-
-            if (desc->Flags & D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT)
-                resource_info.Alignment = VKD3D_MIN_BUFFER_ALIGNMENT;
-            else
-                resource_info.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-        }
-        else
-        {
-            if (FAILED(vkd3d_get_image_allocation_info(device, desc,
-                    num_castable_formats, p_castable_formats, &resource_info)))
-            {
-                WARN("Failed to get allocation info for texture.\n");
-                goto invalid;
-            }
-
-            if (!(desc->Flags & D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT))
-            {
-                requested_alignment = desc->Alignment ? desc->Alignment : d3d12_resource_desc_default_alignment(desc);
-                resource_info.Alignment = max(resource_info.Alignment, requested_alignment);
-            }
-        }
-
-        resource_info.SizeInBytes = align(resource_info.SizeInBytes, resource_info.Alignment);
-        resource_offset = align(info->SizeInBytes, resource_info.Alignment);
-
-        if (resource_infos)
-        {
-            resource_infos[i].Offset = resource_offset;
-            resource_infos[i].SizeInBytes = resource_info.SizeInBytes;
-            resource_infos[i].Alignment = resource_info.Alignment;
-        }
-
-        TRACE("Offset = %"PRIu64", size = %"PRIu64", alignment = %"PRIu64
-                ", desc: %"PRIu64" x %u x %u, levels %u, samples %u, dim %u, fmt #%x, align %"PRIu64", flags #%x.\n",
-                resource_offset, resource_info.SizeInBytes, resource_info.Alignment,
-                desc->Width, desc->Height, desc->DepthOrArraySize, desc->MipLevels, desc->SampleDesc.Count,
-                desc->Dimension, desc->Format, desc->Alignment, desc->Flags);
-
-        info->SizeInBytes = resource_offset + resource_info.SizeInBytes;
-        info->Alignment = max(info->Alignment, resource_info.Alignment);
-    }
-
-    info->SizeInBytes = align(info->SizeInBytes, info->Alignment);
-    TRACE("total size = %"PRIu64", alignment = %"PRIu64"\n", info->SizeInBytes, info->Alignment);
-    return info;
-
-invalid:
-    info->SizeInBytes = ~(uint64_t)0;
-
-    /* FIXME: Should we support D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT for small MSSA resources? */
-    if (hasMsaaResource)
-        info->Alignment = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
-    else
-        info->Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-
-    return info;
-}
-
-static D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE d3d12_device_GetResourceAllocationInfo2(d3d12_device_iface *iface,
-        D3D12_RESOURCE_ALLOCATION_INFO *info, UINT visible_mask, UINT count, const D3D12_RESOURCE_DESC1 *resource_descs,
-        D3D12_RESOURCE_ALLOCATION_INFO1 *resource_infos)
-{
-    TRACE("iface %p, info %p, visible_mask 0x%08x, count %u, resource_descs %p.\n",
-            iface, info, visible_mask, count, resource_descs);
-
-    return d3d12_device_GetResourceAllocationInfo3(iface, info, visible_mask, count, resource_descs, NULL, NULL, resource_infos);
 }
 
 static void d3d12_device_create_sampler_feedback_desc(D3D12_UNORDERED_ACCESS_VIEW_DESC *uav_desc,
