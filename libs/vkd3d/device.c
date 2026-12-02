@@ -5642,6 +5642,74 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport1(d3d12_device_
             return S_OK;
         }
 
+        case D3D12_FEATURE_FENCE_BARRIERS:
+        {
+            D3D12_FEATURE_DATA_FENCE_BARRIERS *data = feature_data;
+
+            if (feature_data_size != sizeof(*data))
+            {
+                WARN("Invalid size %u.\n", feature_data_size);
+                return E_INVALIDARG;
+            }
+
+            /* Apps can query per device node and per queue type */
+            data->FenceBarriersTier = D3D12_FENCE_BARRIERS_TIER_NOT_SUPPORTED;
+            data->SupportFlags = D3D12_FENCE_BARRIERS_SUPPORT_FLAG_NONE;
+
+            TRACE("FenceBarrierTier %u\n", data->FenceBarriersTier);
+            TRACE("SupportFlags %u\n", data->SupportFlags);
+            return S_OK;
+        }
+
+        case D3D12_FEATURE_HARDWARE_SCHEDULING_QUEUE_GROUPINGS:
+        {
+            D3D12_FEATURE_DATA_HARDWARE_SCHEDULING_QUEUE_GROUPINGS *data = feature_data;
+
+            if (feature_data_size != sizeof(*data))
+            {
+                WARN("Invalid size %u.\n", feature_data_size);
+                return E_INVALIDARG;
+            }
+
+            /* Report no scheduling groups, this is some OS-level quirk anyway */
+            data->ComputeQueuesPer3DQueue = 0u;
+
+            TRACE("ComputeQueuesPer3DQueue %u\n", data->ComputeQueuesPer3DQueue);
+            return S_OK;
+        }
+
+        case D3D12_FEATURE_ASYNC_COMMANDS:
+        {
+            D3D12_FEATURE_DATA_ASYNC_COMMANDS *data = feature_data;
+
+            if (feature_data_size != sizeof(*data))
+            {
+                WARN("Invalid size %u.\n", feature_data_size);
+                return E_INVALIDARG;
+            }
+
+            data->Impl = D3D12_ASYNC_COMMANDS_IMPL_NOT_SUPPORTED;
+
+            TRACE("Impl %u.\n", data->Impl);
+            return S_OK;
+        }
+
+        case D3D12_FEATURE_PARTIAL_GRAPHICS_PROGRAMS:
+        {
+            D3D12_FEATURE_DATA_PARTIAL_GRAPHICS_PROGRAMS *data = feature_data;
+
+            if (feature_data_size != sizeof(*data))
+            {
+                WARN("Invalid size %u.\n", feature_data_size);
+                return E_INVALIDARG;
+            }
+
+            data->PartialGraphicsProgramsTier = D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_NOT_SUPPORTED;
+
+            TRACE("PartialGraphicsProgramsTier %u\n", data->PartialGraphicsProgramsTier);
+            return S_OK;
+        }
+
         case D3D12_FEATURE_SHADER_CACHE_ABI_SUPPORT:
             /* Yes, SHADERCACHE is typoed like that */
             if (feature_data_size != sizeof(D3D12_FEATURE_DATA_SHADERCACHE_ABI_SUPPORT))
