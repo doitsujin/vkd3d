@@ -149,7 +149,7 @@ void d3d12_resource_open_export_kmt(struct d3d12_resource *resource, struct d3d1
 
         desc.d3d11.dxgi.size = sizeof(desc.d3d11);
         desc.d3d11.dxgi.nt_shared = 1;
-        desc.desc1 = ID3D12Resource2_GetDesc1(&resource->ID3D12Resource_iface);
+        desc.desc1 = ID3D12Resource3_GetDesc1(&resource->ID3D12Resource_iface);
 
         if (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
         {
