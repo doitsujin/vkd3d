@@ -2770,3 +2770,33 @@ void test_misc_agility_sdk_feature_checks(void)
 
     ID3D12Device_Release(device);
 }
+
+void test_check_feature_support1(void)
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options;
+    ID3D12Device16 *device16;
+    ID3D12Device *device;
+    HRESULT hr;
+
+    device = create_device();
+    hr = ID3D12Device_QueryInterface(device, &IID_ID3D12Device16, (void **)&device16);
+    ID3D12Device_Release(device);
+
+    if (FAILED(hr))
+    {
+        skip("ID3D12Device16 not available.");
+        return;
+    }
+
+    hr = ID3D12Device16_CheckFeatureSupport1(device16, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options), D3D12_SDK_VERSION);
+    ok(hr == S_OK, "Failed to query feature, hr %#x.\n", (int)hr);
+
+    hr = ID3D12Device16_CheckFeatureSupport1(device16, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options), 0xaeae);
+    ok(hr == E_INVALIDARG, "Got hr %#x, expected E_INVALIDARG.\n", (int)hr);
+
+    /* This is fine and should behave the same as 620 */
+    hr = ID3D12Device16_CheckFeatureSupport1(device16, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options), 0);
+    ok(hr == S_OK, "Got hr %#x, expected E_INVALIDARG.\n", (int)hr);
+
+    ID3D12Device16_Release(device16);
+}

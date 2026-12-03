@@ -623,3 +623,4 @@ decl_test(test_viewport_index_robustness_dxbc);
 decl_test(test_viewport_index_robustness_dxil);
 decl_test(test_partial_graphics_program_creation);
 decl_test(test_partial_graphics_program_rendering);
+decl_test(test_check_feature_support1);
