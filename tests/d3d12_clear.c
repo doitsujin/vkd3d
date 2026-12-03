@@ -2347,3 +2347,497 @@ void test_deferred_clears_dsv_layout(void)
     ID3D12DescriptorHeap_Release(dsv);
     destroy_test_context(&context);
 }
+
+void test_clear_bound_rtv_dsv(void)
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle, dsv_handle;
+    D3D12_FEATURE_DATA_ASYNC_COMMANDS async_commands;
+    D3D12_RENDER_PASS_RENDER_TARGET_DESC pass_rtv[4];
+    D3D12_RENDER_PASS_DEPTH_STENCIL_DESC pass_dsv;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS18 options18;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc;
+    ID3D12DescriptorHeap *rtv_heap, *dsv_heap;
+    ID3D12CommandAllocator *bundle_allocator;
+    D3D12_RENDER_TARGET_VIEW_DESC rtv_desc;
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc;
+    D3D12_HEAP_PROPERTIES heap_properties;
+    const D3D12_BOX *clear_region_list[4];
+    ID3D12GraphicsCommandList12 *list12;
+    ID3D12GraphicsCommandList12 *bundle;
+    D3D12_CLEAR_DATA rt_clear_values[4];
+    D3D12_RESOURCE_DESC resource_desc;
+    struct test_context_desc desc;
+    struct resource_readback rb;
+    struct test_context context;
+    D3D12_BOX clear_regions[16];
+    UINT clear_region_count[4];
+    ID3D12Resource *rt, *ds;
+    unsigned int i, j;
+    HRESULT hr;
+
+#include "shaders/clear/headers/ps_deferred_clear.h"
+#include "shaders/clear/headers/vs_deferred_clear.h"
+
+    static const FLOAT white[] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+    union
+    {
+        float f;
+        uint32_t ui;
+    } depth;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.no_render_target = true;
+    desc.no_root_signature = true;
+    desc.no_pipeline = true;
+    if (!init_test_context(&context, &desc))
+        return;
+
+    memset(&async_commands, 0, sizeof(async_commands));
+    hr = ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_ASYNC_COMMANDS, &async_commands, sizeof(async_commands));
+
+    if (FAILED(hr) || async_commands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NOT_SUPPORTED)
+    {
+        skip("Async commands not supported.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    ok(async_commands.Impl != D3D12_ASYNC_COMMANDS_IMPL_FALLBACK, "Got fallback implementation, which is supposed to be opt-in.\n");
+
+    memset(&options18, 0, sizeof(options18));
+    hr = ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS18, &options18, sizeof(options18));
+    ok(hr == S_OK, "Failed to query D3D12_FEATURE_D3D12_OPTIONS18, hr %d.\n", (int)hr);
+
+    hr = ID3D12GraphicsCommandList_QueryInterface(context.list, &IID_ID3D12GraphicsCommandList12, (void **)&list12);
+    ok(hr == S_OK, "Failed to query ID3D12GraphicsCommandList12, hr %d.\n", (int)hr);
+
+    context.viewport.TopLeftX = 0.0f;
+    context.viewport.TopLeftY = 0.0f;
+    context.viewport.Width = 4.0f;
+    context.viewport.Height = 4.0f;
+    context.viewport.MinDepth = 0.0f;
+    context.viewport.MaxDepth = 1.0f;
+
+    context.scissor_rect.left = 0u;
+    context.scissor_rect.top = 0u;
+    context.scissor_rect.right = 4u;
+    context.scissor_rect.bottom = 4u;
+
+    context.root_signature = create_32bit_constants_root_signature(context.device, 0, 1, D3D12_SHADER_VISIBILITY_VERTEX);
+
+    init_pipeline_state_desc(&pso_desc, context.root_signature, DXGI_FORMAT_UNKNOWN,
+            &vs_deferred_clear_dxbc, &ps_deferred_clear_dxbc, NULL);
+    pso_desc.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    pso_desc.DepthStencilState.DepthEnable = TRUE;
+    pso_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pso_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    pso_desc.DepthStencilState.StencilEnable = TRUE;
+    pso_desc.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+    pso_desc.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_REPLACE;
+    pso_desc.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_REPLACE;
+    pso_desc.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    pso_desc.DepthStencilState.BackFace = pso_desc.DepthStencilState.FrontFace;
+    pso_desc.DepthStencilState.StencilReadMask = 0xffu;
+    pso_desc.DepthStencilState.StencilWriteMask = 0xffu;
+    pso_desc.NumRenderTargets = 4u;
+
+    for (i = 0u; i < 4u; i++)
+    {
+        pso_desc.RTVFormats[i] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        pso_desc.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    }
+
+    hr = ID3D12Device_CreateGraphicsPipelineState(context.device, &pso_desc,
+            &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
+    ok(hr == S_OK, "Failed to create pipeline, hr %#x.\n", (int)hr);
+
+    rtv_heap = create_cpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5);
+    dsv_heap = create_cpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2);
+
+    memset(&heap_properties, 0, sizeof(heap_properties));
+    heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    memset(&resource_desc, 0, sizeof(resource_desc));
+    resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    resource_desc.Width = 4;
+    resource_desc.Height = 4;
+    resource_desc.DepthOrArraySize = 4;
+    resource_desc.MipLevels = 1;
+    resource_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    resource_desc.SampleDesc.Count = 1;
+    resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+    hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+            &resource_desc, D3D12_RESOURCE_STATE_RENDER_TARGET, NULL, &IID_ID3D12Resource, (void**)&rt);
+    ok(hr == S_OK, "Failed to create render target, hr %#x.\n", (int)hr);
+
+    resource_desc.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+    resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+    hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+            &resource_desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, NULL, &IID_ID3D12Resource, (void**)&ds);
+    ok(hr == S_OK, "Failed to create depth-stencil image, hr %#x.\n", (int)hr);
+
+    memset(&rtv_desc, 0, sizeof(rtv_desc));
+    rtv_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+    rtv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtv_desc.Texture2DArray.FirstArraySlice = 0;
+    rtv_desc.Texture2DArray.ArraySize = 4;
+
+    ID3D12Device_CreateRenderTargetView(context.device, rt, &rtv_desc, get_cpu_rtv_handle(&context, rtv_heap, 0));
+
+    for (i = 0; i < 4; i++)
+    {
+        rtv_desc.Texture2DArray.FirstArraySlice = i;
+        rtv_desc.Texture2DArray.ArraySize = 1;
+
+        ID3D12Device_CreateRenderTargetView(context.device, rt, &rtv_desc, get_cpu_rtv_handle(&context, rtv_heap, i + 1));
+    }
+
+    memset(&dsv_desc, 0, sizeof(dsv_desc));
+    dsv_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+    dsv_desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    dsv_desc.Texture2DArray.FirstArraySlice = 0;
+    dsv_desc.Texture2DArray.ArraySize = 4;
+
+    ID3D12Device_CreateDepthStencilView(context.device, ds, &dsv_desc, get_cpu_dsv_handle(&context, dsv_heap, 0));
+
+    dsv_desc.Texture2DArray.ArraySize = 1;
+    ID3D12Device_CreateDepthStencilView(context.device, ds, &dsv_desc, get_cpu_dsv_handle(&context, dsv_heap, 1));
+
+    /* Bind four render targets + DSV, draw, then clear DSV + RT 0, 1, 3 (not 2). */
+    ID3D12GraphicsCommandList12_DiscardResource(list12, rt, NULL);
+    ID3D12GraphicsCommandList12_DiscardResource(list12, ds, NULL);
+
+    depth.f = 1.0f;
+
+    memset(rt_clear_values, 0, sizeof(rt_clear_values));
+    rt_clear_values[0].Floats[0] = 1.0f;
+    rt_clear_values[1].Floats[1] = 1.0f;
+    rt_clear_values[2].Floats[2] = 1.0f;
+    rt_clear_values[3].Floats[3] = 1.0f;
+
+    rtv_handle = get_cpu_rtv_handle(&context, rtv_heap, 1);
+    dsv_handle = get_cpu_dsv_handle(&context, dsv_heap, 1);
+
+    ID3D12GraphicsCommandList12_SetGraphicsRootSignature(list12, context.root_signature);
+    ID3D12GraphicsCommandList12_SetGraphicsRoot32BitConstant(list12, 0, depth.ui, 0);
+    ID3D12GraphicsCommandList12_SetPipelineState(list12, context.pipeline_state);
+    ID3D12GraphicsCommandList12_RSSetViewports(list12, 1, &context.viewport);
+    ID3D12GraphicsCommandList12_RSSetScissorRects(list12, 1, &context.scissor_rect);
+    ID3D12GraphicsCommandList12_IASetPrimitiveTopology(list12, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList12_OMSetStencilRef(list12, 0xae);
+    ID3D12GraphicsCommandList12_OMSetRenderTargets(list12, 4, &rtv_handle, TRUE, &dsv_handle);
+    ID3D12GraphicsCommandList12_DrawInstanced(list12, 3, 1, 0, 0);
+
+    ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list12,
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0xff, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b1011, rt_clear_values, 0, NULL);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    check_sub_resource_uint(rt, 0, context.queue, context.list, 0x000000ffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 1, context.queue, context.list, 0x0000ff00u, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 2, context.queue, context.list, 0xffff00ffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 3, context.queue, context.list, 0xff000000u, 0);
+    reset_command_list(context.list, context.allocator);
+
+    check_sub_resource_float(ds, 0, context.queue, context.list, 1.0f, 0.0f);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint8(ds, 4, context.queue, context.list, 0xffu, 0);
+    reset_command_list(context.list, context.allocator);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    /* Re-bind the same render targets and test clear regions */
+    for (i = 0; i < 16; i++)
+    {
+        D3D12_BOX *box = &clear_regions[i];
+        box->left = i % 4;
+        box->top = i / 4;
+        box->front = 0;
+        box->right = box->left + 1;
+        box->bottom = box->top + 1;
+        box->back = 1;
+    }
+
+    for (i = 0; i < 4; i++)
+    {
+        clear_region_count[i] = i + 1;
+        clear_region_list[i] = &clear_regions[4 * i];
+
+        rt_clear_values[i].Floats[0] = 1.0f;
+        rt_clear_values[i].Floats[1] = 1.0f;
+        rt_clear_values[i].Floats[2] = 1.0f;
+        rt_clear_values[i].Floats[3] = 1.0f;
+    }
+
+    ID3D12GraphicsCommandList12_OMSetRenderTargets(list12, 4, &rtv_handle, TRUE, &dsv_handle);
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b1111,
+            rt_clear_values, clear_region_count, clear_region_list);
+
+    for (i = 0; i < 16; i++)
+        ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list12, D3D12_CLEAR_FLAG_STENCIL, 1.0f, i * 0x11, 1, &clear_regions[i]);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    for (i = 0; i < 4; i++)
+    {
+        vkd3d_test_set_context("Test %u", i);
+        get_texture_readback_with_command_list(rt, i, &rb, context.queue, context.list);
+
+        for (j = 0; j < 16; j++)
+        {
+            unsigned int col = j % 4;
+            unsigned int row = j / 4;
+
+            unsigned int got = get_readback_uint(&rb, col, row, 0);
+            unsigned int expected = 0xffffffffu;
+
+            if (row != i || col > i)
+                expected = i == 2 ? 0xffff00ffu : (0xffu << (8u * i));
+
+            ok(got == expected, "Got %#x, expected %#x at %u,%u.\n", got, expected, col, row);
+        }
+
+        release_resource_readback(&rb);
+        reset_command_list(context.list, context.allocator);
+    }
+    vkd3d_test_set_context(NULL);
+
+    get_texture_readback_with_command_list(ds, 4, &rb, context.queue, context.list);
+
+    for (i = 0; i < 16; i++)
+    {
+        unsigned int got = get_readback_uint8(&rb, i % 4, i / 4);
+        unsigned int expected = i * 0x11;
+
+        ok(got == expected, "Got %#x, expected %#x at %u,%u.\n", got, expected, i % 4, i / 4);
+    }
+
+    release_resource_readback(&rb);
+    reset_command_list(context.list, context.allocator);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    /* Test correct ordering between ClearRTV and ClearBoundRTV */
+    memset(rt_clear_values, 0, sizeof(rt_clear_values));
+    rt_clear_values[0].Floats[0] = 1.0f;
+    rt_clear_values[1].Floats[1] = 1.0f;
+    rt_clear_values[2].Floats[2] = 1.0f;
+    rt_clear_values[3].Floats[3] = 1.0f;
+
+    /* Ensure clearing unbound RTs is a no-op and doesn't crash */
+    ID3D12GraphicsCommandList12_ClearRenderTargetView(list12, get_cpu_rtv_handle(&context, rtv_heap, 0), white, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b0001, rt_clear_values, 0, NULL);
+
+    ID3D12GraphicsCommandList12_OMSetRenderTargets(list12, 4, &rtv_handle, TRUE, &dsv_handle);
+    ID3D12GraphicsCommandList12_ClearDepthStencilView(list12, dsv_handle,
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0u, 0, NULL);
+
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b0010, rt_clear_values, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearRenderTargetView(list12, get_cpu_rtv_handle(&context, rtv_heap, 1), white, 0, NULL);
+
+    ID3D12GraphicsCommandList12_ClearRenderTargetView(list12, get_cpu_rtv_handle(&context, rtv_heap, 2), white, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b0100, rt_clear_values, 0, NULL);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    check_sub_resource_uint(rt, 0, context.queue, context.list, 0xffffffffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 1, context.queue, context.list, 0xffffffffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 2, context.queue, context.list, 0x00ff0000u, 0);
+    reset_command_list(context.list, context.allocator);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    /* Test bundle */
+    hr = ID3D12Device_CreateCommandAllocator(context.device, D3D12_COMMAND_LIST_TYPE_BUNDLE, &IID_ID3D12CommandAllocator, (void **)&bundle_allocator);
+    ok(hr == S_OK, "Failed to create bundle allocator, hr %#x.\n", (int)hr);
+
+    hr = ID3D12Device_CreateCommandList(context.device, 0, D3D12_COMMAND_LIST_TYPE_BUNDLE, bundle_allocator,
+            context.pipeline_state, &IID_ID3D12GraphicsCommandList12, (void **)&bundle);
+    ok(hr == S_OK, "Failed to create bundle, hr %#x.\n", (int)hr);
+
+    ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(bundle, 0b1011, rt_clear_values, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(bundle, D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0xff, 0, NULL);
+    ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(bundle, D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0xae, 0, NULL);
+
+    hr = ID3D12GraphicsCommandList12_Close(bundle);
+    ok(hr == S_OK, "Failed to close bundle, hr %#x.\n", (int)hr);
+
+    for (i = 0; i < 4; i++)
+        ID3D12GraphicsCommandList12_ClearRenderTargetView(list12, get_cpu_rtv_handle(&context, rtv_heap, i), white, 0, NULL);
+
+    ID3D12GraphicsCommandList12_OMSetRenderTargets(list12, 4, &rtv_handle, TRUE, &dsv_handle);
+    ID3D12GraphicsCommandList12_ExecuteBundle(list12, (ID3D12GraphicsCommandList *)bundle);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    check_sub_resource_uint(rt, 0, context.queue, context.list, 0x000000ffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 1, context.queue, context.list, 0x0000ff00u, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 2, context.queue, context.list, 0xffffffffu, 0);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint(rt, 3, context.queue, context.list, 0xff000000u, 0);
+    reset_command_list(context.list, context.allocator);
+
+    check_sub_resource_float(ds, 0, context.queue, context.list, 0.5f, 0.0f);
+    reset_command_list(context.list, context.allocator);
+    check_sub_resource_uint8(ds, 4, context.queue, context.list, 0xae, 0);
+    reset_command_list(context.list, context.allocator);
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    ID3D12GraphicsCommandList12_Release(bundle);
+    ID3D12CommandAllocator_Release(bundle_allocator);
+
+    /* Test nontrivial render pass scenario. Render target bits refer to the actual
+     * bound RT index, so anything with PRESERVE_LOCAL_SRV/UAV access must be ignored. */
+    if (options18.RenderPassesValid)
+    {
+        memset(pass_rtv, 0, sizeof(pass_rtv));
+
+        for (i = 0; i < 4; i++)
+        {
+            pass_rtv[i].cpuDescriptor = get_cpu_rtv_handle(&context, rtv_heap, i + 1u);
+            pass_rtv[i].BeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+            pass_rtv[i].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+        }
+
+        pass_rtv[0].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE_LOCAL_SRV;
+        pass_rtv[3].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE_LOCAL_SRV;
+
+        memset(&pass_dsv, 0, sizeof(pass_dsv));
+        pass_dsv.cpuDescriptor = get_cpu_dsv_handle(&context, dsv_heap, 1u);
+        pass_dsv.DepthBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+        pass_dsv.DepthEndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+        pass_dsv.StencilBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR;
+        pass_dsv.StencilEndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+
+        /* Start pass and clear RT 0 and 3, as well as DS */
+        ID3D12GraphicsCommandList12_BeginRenderPass(list12, 4, pass_rtv, &pass_dsv, D3D12_RENDER_PASS_FLAG_NONE);
+
+        ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b1001, rt_clear_values, 0, NULL);
+        ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list12,
+                D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.75f, 0xfe, 0, NULL);
+
+        ID3D12GraphicsCommandList12_EndRenderPass(list12);
+
+        for (i = 0; i < 4; i++)
+        {
+            pass_rtv[i].BeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+            pass_rtv[i].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE;
+        }
+
+        pass_rtv[0].BeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE_LOCAL_SRV;
+        pass_rtv[3].BeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE_LOCAL_SRV;
+
+        pass_dsv.DepthBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+        pass_dsv.DepthEndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE;
+        pass_dsv.StencilBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE_LOCAL_RENDER;
+        pass_dsv.StencilEndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE;
+
+        transition_sub_resource_state(context.list, rt, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        transition_sub_resource_state(context.list, rt, 3, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+        ID3D12GraphicsCommandList12_BeginRenderPass(list12, 4, pass_rtv, &pass_dsv, D3D12_RENDER_PASS_FLAG_NONE);
+
+        ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0b0011, &rt_clear_values[1], 0, NULL);
+        ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list12,
+                D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.75f, 0xfe, 0, NULL);
+
+        ID3D12GraphicsCommandList12_EndRenderPass(list12);
+
+        transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+        transition_sub_resource_state(context.list, rt, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition_sub_resource_state(context.list, rt, 1, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition_sub_resource_state(context.list, rt, 2, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        transition_sub_resource_state(context.list, rt, 3, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+        check_sub_resource_uint(rt, 0, context.queue, context.list, 0x000000ffu, 0);
+        reset_command_list(context.list, context.allocator);
+        check_sub_resource_uint(rt, 1, context.queue, context.list, 0x0000ff00u, 0);
+        reset_command_list(context.list, context.allocator);
+        check_sub_resource_uint(rt, 2, context.queue, context.list, 0x00ff0000u, 0);
+        reset_command_list(context.list, context.allocator);
+        check_sub_resource_uint(rt, 3, context.queue, context.list, 0xff000000u, 0);
+        reset_command_list(context.list, context.allocator);
+
+        check_sub_resource_float(ds, 0, context.queue, context.list, 0.75f, 0.0f);
+        reset_command_list(context.list, context.allocator);
+        check_sub_resource_uint8(ds, 4, context.queue, context.list, 0xfe, 0);
+        reset_command_list(context.list, context.allocator);
+
+        transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+
+    /* Test clearing individual layers of layered RT */
+    rtv_handle = get_cpu_rtv_handle(&context, rtv_heap, 0);
+    dsv_handle = get_cpu_dsv_handle(&context, dsv_heap, 0);
+
+    ID3D12GraphicsCommandList12_OMSetRenderTargets(list12, 1, &rtv_handle, FALSE, &dsv_handle);
+
+    for (i = 0; i < 4; i++)
+    {
+        rt_clear_values[0].Floats[0] = 0.0f;
+        rt_clear_values[0].Floats[1] = 0.0f;
+        rt_clear_values[0].Floats[2] = 0.0f;
+        rt_clear_values[0].Floats[3] = (float)i / 255.0f;
+
+        clear_region_count[0] = 1;
+        clear_region_list[0] = clear_regions;
+
+        clear_regions[0].left = 0;
+        clear_regions[0].top = 0;
+        clear_regions[0].front = i;
+        clear_regions[0].right = 4;
+        clear_regions[0].bottom = 4;
+        clear_regions[0].back = i + 1;
+
+        ID3D12GraphicsCommandList12_ClearBoundRenderTargetViews(list12, 0x1u, rt_clear_values, clear_region_count, clear_region_list);
+        ID3D12GraphicsCommandList12_ClearBoundDepthStencilView(list12,
+                D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.25f, 0x1u << i, 1u, clear_regions);
+    }
+
+    transition_resource_state(context.list, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition_resource_state(context.list, rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    for (i = 0; i < 4; i++)
+    {
+        check_sub_resource_uint(rt, i, context.queue, context.list, i << 24, 0);
+        reset_command_list(context.list, context.allocator);
+
+        check_sub_resource_float(ds, i, context.queue, context.list, 0.25f, 0.0f);
+        reset_command_list(context.list, context.allocator);
+
+        check_sub_resource_uint8(ds, i + 4u, context.queue, context.list, 1u << i, 0);
+        reset_command_list(context.list, context.allocator);
+    }
+
+    ID3D12Resource_Release(rt);
+    ID3D12Resource_Release(ds);
+
+    ID3D12DescriptorHeap_Release(rtv_heap);
+    ID3D12DescriptorHeap_Release(dsv_heap);
+
+    ID3D12GraphicsCommandList12_Release(list12);
+    destroy_test_context(&context);
+}
