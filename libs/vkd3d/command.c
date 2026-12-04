@@ -12773,7 +12773,8 @@ static void vkd3d_get_resolve_dst_outside_access(struct d3d12_device *device,
 static void d3d12_command_list_resolve_subresource(struct d3d12_command_list *list,
         struct d3d12_resource *dst_resource, uint32_t dst_subresource_idx,
         struct d3d12_resource *src_resource,
-        const VkImageResolve2 *resolve, DXGI_FORMAT format, D3D12_RESOLVE_MODE mode)
+        const VkImageResolve2 *resolve, DXGI_FORMAT format, D3D12_RESOLVE_MODE mode,
+        bool sync_hazards)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     struct d3d12_command_list_barrier_batch batch;
@@ -12795,14 +12796,17 @@ static void d3d12_command_list_resolve_subresource(struct d3d12_command_list *li
     d3d12_command_list_end_transfer_batch(list, false);
 
     /* If there are WAW hazards on RESOLVE_DEST, handle those. */
-    d3d12_command_list_barrier_batch_init(&batch);
-    d3d12_command_list_check_and_resolve_pending_transfer_image_write(list, &batch,
-            dst_resource->res.vk_image, dst_subresource_idx, resolve->dstOffset, resolve->extent);
-    if (batch.vk_memory_barrier.srcAccessMask != 0)
+    if (sync_hazards)
     {
-        batch.vk_memory_barrier.srcStageMask |= VK_PIPELINE_STAGE_2_RESOLVE_BIT;
-        batch.vk_memory_barrier.dstStageMask |= VK_PIPELINE_STAGE_2_RESOLVE_BIT;
-        d3d12_command_list_barrier_batch_end(list, &batch);
+        d3d12_command_list_barrier_batch_init(&batch);
+        d3d12_command_list_check_and_resolve_pending_transfer_image_write(list, &batch,
+                dst_resource->res.vk_image, dst_subresource_idx, resolve->dstOffset, resolve->extent);
+        if (batch.vk_memory_barrier.srcAccessMask != 0)
+        {
+            batch.vk_memory_barrier.srcStageMask |= VK_PIPELINE_STAGE_2_RESOLVE_BIT;
+            batch.vk_memory_barrier.dstStageMask |= VK_PIPELINE_STAGE_2_RESOLVE_BIT;
+            d3d12_command_list_barrier_batch_end(list, &batch);
+        }
     }
 
     memset(&dep_info, 0, sizeof(dep_info));
@@ -12849,7 +12853,7 @@ static void d3d12_command_list_resolve_subresource(struct d3d12_command_list *li
                 vk_image_barriers[1].dstAccessMask ? 2 : 1;
         VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
     }
-    else
+    else if (sync_hazards)
     {
         d3d12_command_list_register_pending_transfer_image_write(
                 list, dst_resource->res.vk_image, dst_subresource_idx, resolve->dstOffset, resolve->extent,
@@ -12905,8 +12909,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresource(d3d12_comman
     vk_image_resolve.pNext = NULL;
 
     d3d12_command_list_resolve_subresource(list, dst_resource, dst_sub_resource_idx,
-            src_resource, &vk_image_resolve, format,
-            D3D12_RESOLVE_MODE_AVERAGE);
+            src_resource, &vk_image_resolve, format, D3D12_RESOLVE_MODE_AVERAGE, true);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_IASetPrimitiveTopology(d3d12_command_list_iface *iface,
@@ -20112,12 +20115,11 @@ cleanup:
         vkd3d_view_decref(src_view, list->device);
 }
 
-static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_command_list_iface *iface,
+static void d3d12_command_list_resolve_subresource_region_impl(struct d3d12_command_list *list,
         ID3D12Resource *dst, UINT dst_sub_resource_idx, UINT dst_x, UINT dst_y,
         ID3D12Resource *src, UINT src_sub_resource_idx,
-        D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE mode)
+        const D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE mode, bool sync_hazards)
 {
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct d3d12_resource *dst_resource, *src_resource;
     struct d3d12_command_list_barrier_batch barriers;
     VkImageSubresourceLayers src_subresource;
@@ -20125,12 +20127,6 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_
     VkOffset3D src_offset;
     VkOffset3D dst_offset;
     VkExtent3D extent;
-
-    TRACE("iface %p, dst_resource %p, dst_sub_resource_idx %u, "
-            "dst_x %u, dst_y %u, src_resource %p, src_sub_resource_idx %u, "
-            "src_rect %p, format %#x, mode %#x!\n",
-            iface, dst, dst_sub_resource_idx, dst_x, dst_y,
-            src, src_sub_resource_idx, src_rect, format, mode);
 
     d3d12_command_list_check_render_pass_validation(list, "ResolveSubresourceRegion called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
@@ -20219,7 +20215,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_
         vk_image_resolve.srcOffset = src_offset;
         vk_image_resolve.dstOffset = dst_offset;
         d3d12_command_list_resolve_subresource(list, dst_resource, dst_sub_resource_idx,
-                src_resource, &vk_image_resolve, format, mode);
+                src_resource, &vk_image_resolve, format, mode, true);
     }
     else if (mode == D3D12_RESOLVE_MODE_DECOMPRESS)
     {
@@ -20280,6 +20276,23 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_
         /* The "weird" resolve modes like sampler feedback encode/decode, etc. */
         FIXME("Unsupported resolve mode: %u.\n", mode);
     }
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_command_list_iface *iface,
+        ID3D12Resource *dst, UINT dst_sub_resource_idx, UINT dst_x, UINT dst_y,
+        ID3D12Resource *src, UINT src_sub_resource_idx,
+        D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE mode)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, dst_resource %p, dst_sub_resource_idx %u, "
+            "dst_x %u, dst_y %u, src_resource %p, src_sub_resource_idx %u, "
+            "src_rect %p, format %#x, mode %#x!\n",
+            iface, dst, dst_sub_resource_idx, dst_x, dst_y,
+            src, src_sub_resource_idx, src_rect, format, mode);
+
+    d3d12_command_list_resolve_subresource_region_impl(list, dst, dst_sub_resource_idx,
+            dst_x, dst_y, src, src_sub_resource_idx, src_rect, format, mode, true);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_SetViewInstanceMask(d3d12_command_list_iface *iface, UINT mask)
@@ -23337,10 +23350,15 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegionAsync(d
         ID3D12Resource *dest_resource, UINT dest_subresource, UINT dest_x, UINT dest_y, ID3D12Resource *src_resource,
         UINT src_subresource, const D3D12_RECT *src_rect, DXGI_FORMAT format, D3D12_RESOLVE_MODE resolve_mode)
 {
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
     FIXME("iface %p, dst_resource %p, dst_sub_resource_idx %u, dst_x %u, dst_y %u, "
             "src_resource %p, src_sub_resource_idx %u, src_rect %p, format %#x, mode %#x stub!\n",
             iface, dest_resource, dest_subresource, dest_x, dest_y, src_resource, src_subresource,
             src_rect, format, resolve_mode);
+
+    d3d12_command_list_resolve_subresource_region_impl(list, dest_resource, dest_subresource,
+            dest_x, dest_y, src_resource, src_subresource, src_rect, format, resolve_mode, false);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryDataAsync(d3d12_command_list_iface *iface,
