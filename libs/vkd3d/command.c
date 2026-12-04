@@ -3507,25 +3507,29 @@ static bool d3d12_image_copy_writes_full_subresource(struct d3d12_resource *reso
     return mip_extent.width == extent->width && mip_extent.height == extent->height && mip_extent.depth == extent->depth;
 }
 
-static bool vk_rect_from_d3d12(const D3D12_RECT *rect, VkRect2D *vk_rect, const D3D12_RECT *clamp_rect)
+static bool vk_clear_region_from_d3d12(const D3D12_BOX *region, VkClearRect *vk_rect, const D3D12_BOX *clamp_region)
 {
-    D3D12_RECT clamped;
+    D3D12_BOX clamped;
 
-    clamped.left = max(rect->left, clamp_rect->left);
-    clamped.right = min(rect->right, clamp_rect->right);
-    clamped.top = max(rect->top, clamp_rect->top);
-    clamped.bottom = min(rect->bottom, clamp_rect->bottom);
+    clamped.left = max(region->left, clamp_region->left);
+    clamped.right = min(region->right, clamp_region->right);
+    clamped.top = max(region->top, clamp_region->top);
+    clamped.bottom = min(region->bottom, clamp_region->bottom);
+    clamped.front = max(region->front, clamp_region->front);
+    clamped.back = min(region->back, clamp_region->back);
 
-    if (clamped.top >= clamped.bottom || clamped.left >= clamped.right)
+    if (clamped.top >= clamped.bottom || clamped.left >= clamped.right || clamped.front >= clamped.back)
     {
         WARN("Empty clear rect.\n");
         return false;
     }
 
-    vk_rect->offset.x = clamped.left;
-    vk_rect->offset.y = clamped.top;
-    vk_rect->extent.width = clamped.right - clamped.left;
-    vk_rect->extent.height = clamped.bottom - clamped.top;
+    vk_rect->rect.offset.x = clamped.left;
+    vk_rect->rect.offset.y = clamped.top;
+    vk_rect->rect.extent.width = clamped.right - clamped.left;
+    vk_rect->rect.extent.height = clamped.bottom - clamped.top;
+    vk_rect->baseArrayLayer = clamped.front;
+    vk_rect->layerCount = clamped.back - clamped.front;
     return true;
 }
 
@@ -3605,22 +3609,30 @@ static int d3d12_command_list_find_attachment(struct d3d12_command_list *list,
 
 static void d3d12_command_list_clear_attachment_inline(struct d3d12_command_list *list, struct d3d12_resource *resource,
         struct vkd3d_view *view, unsigned int attachment_idx, VkImageAspectFlags clear_aspects,
-        const VkClearValue *clear_value, UINT rect_count, const D3D12_RECT *rects)
+        const VkClearValue *clear_value, UINT region_count, const D3D12_BOX *regions)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     VkImageSubresourceLayers vk_subresource;
     VkClearAttachment vk_clear_attachment;
     VkClearRect vk_clear_rect;
+    D3D12_BOX full_region;
     D3D12_RECT full_rect;
     unsigned int i;
 
     vk_subresource = vk_subresource_layers_from_view(view);
-    full_rect = d3d12_get_image_rect(resource, &vk_subresource);
 
-    if (!rect_count)
+    full_rect = d3d12_get_image_rect(resource, &vk_subresource);
+    full_region.left = full_rect.left;
+    full_region.right = full_rect.right;
+    full_region.top = full_rect.top;
+    full_region.bottom = full_rect.bottom;
+    full_region.front = 0;
+    full_region.back = vk_subresource.layerCount;
+
+    if (!region_count)
     {
-        rect_count = 1;
-        rects = &full_rect;
+        region_count = 1;
+        regions = &full_region;
     }
 
     /* We expect more than one clear rect to be very uncommon
@@ -3630,18 +3642,15 @@ static void d3d12_command_list_clear_attachment_inline(struct d3d12_command_list
     vk_clear_attachment.colorAttachment = attachment_idx;
     vk_clear_attachment.clearValue = *clear_value;
 
-    vk_clear_rect.baseArrayLayer = 0;
-
-    /* If we're in a proper multiview render-pass, we have to pass layerCount = 1,
-     * and it should be broadcast to all views. */
-    vk_clear_rect.layerCount =
-            (list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE) && list->rendering_info.info.viewMask ?
-            1 : view->info.texture.layer_count;
-
-    for (i = 0; i < rect_count; i++)
+    for (i = 0; i < region_count; i++)
     {
-        if (vk_rect_from_d3d12(&rects[i], &vk_clear_rect.rect, &full_rect))
+        if (vk_clear_region_from_d3d12(&regions[i], &vk_clear_rect, &full_region))
         {
+            /* If we're in a proper multiview render-pass, we have to pass layerCount = 1,
+             * and it should be broadcast to all views. */
+            if ((list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE) && list->rendering_info.info.viewMask)
+                vk_clear_rect.layerCount = 1;
+
             VK_CALL(vkCmdClearAttachments(list->cmd.vk_command_buffer,
                     1, &vk_clear_attachment, 1, &vk_clear_rect));
         }
@@ -4288,8 +4297,8 @@ void d3d12_command_list_debug_mark_end_region(struct d3d12_command_list *list)
 }
 
 static void d3d12_command_list_load_attachment(struct d3d12_command_list *list, struct d3d12_resource *resource,
-        struct vkd3d_view *view, VkImageAspectFlags clear_aspects, const VkClearValue *clear_value, UINT rect_count,
-        const D3D12_RECT *rects, VkAttachmentLoadOp load_op)
+        struct vkd3d_view *view, VkImageAspectFlags clear_aspects, const VkClearValue *clear_value, UINT region_count,
+        const D3D12_BOX *regions, VkAttachmentLoadOp load_op)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     VkRenderingAttachmentInfo attachment_info, stencil_attachment_info;
@@ -4411,7 +4420,7 @@ static void d3d12_command_list_load_attachment(struct d3d12_command_list *list, 
         final_layouts[0] = attachment_info.imageLayout;
     }
 
-    if ((clear_op = !rect_count))
+    if ((clear_op = !region_count))
     {
         if (clear_aspects & (VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT))
             attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -4530,7 +4539,7 @@ static void d3d12_command_list_load_attachment(struct d3d12_command_list *list, 
         if (!clear_op)
         {
             d3d12_command_list_clear_attachment_inline(list, resource, view, 0,
-                    clear_aspects, clear_value, rect_count, rects);
+                    clear_aspects, clear_value, region_count, regions);
         }
 
         VK_CALL(vkCmdEndRendering(list->cmd.vk_command_buffer));
@@ -15647,14 +15656,14 @@ static void d3d12_command_list_defer_attachment_clear(struct d3d12_command_list 
 }
 
 static void d3d12_command_list_clear_attachment(struct d3d12_command_list *list, struct d3d12_resource *resource,
-        struct vkd3d_view *view, VkImageAspectFlags clear_aspects, const VkClearValue *clear_value, UINT rect_count,
-        const D3D12_RECT *rects)
+        struct vkd3d_view *view, VkImageAspectFlags clear_aspects, const VkClearValue *clear_value, UINT region_count,
+        const D3D12_BOX *regions)
 {
     VkImageSubresourceLayers vk_subresource_layers;
     VkImageSubresourceRange vk_subresource_range;
+    D3D12_RECT full_rect, region_rect;
     bool full_clear, writable = true;
     bool full_resource_clear;
-    D3D12_RECT full_rect;
     int attachment_idx;
     unsigned int i;
 
@@ -15663,13 +15672,21 @@ static void d3d12_command_list_clear_attachment(struct d3d12_command_list *list,
     /* If one of the clear rectangles covers the entire image, we
      * may be able to use a fast path and re-initialize the image */
     full_rect = d3d12_get_image_rect(resource, &vk_subresource_layers);
-    full_clear = !rect_count;
+    full_clear = !region_count;
 
-    for (i = 0; i < rect_count && !full_clear; i++)
-        full_clear = d3d12_rect_fully_covers_region(&rects[i], &full_rect);
+    for (i = 0; i < region_count && !full_clear; i++)
+    {
+        region_rect.left = regions[i].left;
+        region_rect.top = regions[i].top;
+        region_rect.right = regions[i].right;
+        region_rect.bottom = regions[i].bottom;
+
+        full_clear = d3d12_rect_fully_covers_region(&region_rect, &full_rect) &&
+                regions[i].front == 0 && regions[i].back == vk_subresource_layers.layerCount;
+    }
 
     if (full_clear)
-        rect_count = 0;
+        region_count = 0;
 
     full_resource_clear = full_clear && vkd3d_rtv_and_aspects_fully_cover_resource(resource, view, clear_aspects);
     /* For committed (non-aliased) resources, we don't transition away from UNDEFINED, so we must do the initial transition. */
@@ -15710,7 +15727,7 @@ static void d3d12_command_list_clear_attachment(struct d3d12_command_list *list,
             d3d12_command_list_flush_clears(list, resource, &vk_subresource_range);
 
             d3d12_command_list_load_attachment(list, resource, view,
-                    clear_aspects, clear_value, rect_count, rects,
+                    clear_aspects, clear_value, region_count, regions,
                     VK_ATTACHMENT_LOAD_OP_CLEAR);
         }
     }
@@ -15719,7 +15736,7 @@ static void d3d12_command_list_clear_attachment(struct d3d12_command_list *list,
         /* View bound and render pass active, just emit the clear */
         d3d12_command_list_clear_attachment_inline(list, resource, view,
                 attachment_idx, clear_aspects, clear_value,
-                rect_count, rects);
+                region_count, regions);
     }
 
     if (resource->flags & VKD3D_RESOURCE_LINEAR_STAGING_COPY)
@@ -15734,6 +15751,28 @@ static void d3d12_command_list_clear_attachment(struct d3d12_command_list *list,
     }
 }
 
+static D3D12_BOX *d3d12_clear_rect_to_clear_regions(struct vkd3d_view *view, UINT rect_count, const D3D12_RECT *rects,
+        D3D12_BOX *dst_local, UINT dst_size)
+{
+    D3D12_BOX *result = dst_local;
+    unsigned int i;
+
+    if (rect_count > dst_size)
+        result = vkd3d_calloc(rect_count, sizeof(*result));
+
+    for (i = 0; i < rect_count; i++)
+    {
+        result[i].left = rects[i].left;
+        result[i].top = rects[i].top;
+        result[i].right = rects[i].right;
+        result[i].bottom = rects[i].bottom;
+        result[i].front = 0;
+        result[i].back = view->info.texture.layer_count;
+    }
+
+    return result;
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_ClearDepthStencilView(d3d12_command_list_iface *iface,
         D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, float depth, UINT8 stencil,
         UINT rect_count, const D3D12_RECT *rects)
@@ -15741,6 +15780,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearDepthStencilView(d3d12_com
     const union VkClearValue clear_value = {.depthStencil = {depth, stencil}};
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     const struct d3d12_rtv_desc *dsv_desc = d3d12_rtv_desc_from_cpu_handle(dsv);
+    D3D12_BOX clear_regions_local[16], *clear_regions;
     VkImageAspectFlags clear_aspects = 0;
 
     TRACE("iface %p, dsv %zx, flags %#x, depth %.8e, stencil 0x%02x, rect_count %u, rects %p.\n",
@@ -15765,8 +15805,17 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearDepthStencilView(d3d12_com
         return;
     }
 
+    /* Avoid compiler warning */
+    memset(clear_regions_local, 0, sizeof(clear_regions_local));
+
+    clear_regions = d3d12_clear_rect_to_clear_regions(dsv_desc->view,
+            rect_count, rects, clear_regions_local, ARRAY_SIZE(clear_regions_local));
+
     d3d12_command_list_clear_attachment(list, dsv_desc->resource, dsv_desc->view,
-            clear_aspects, &clear_value, rect_count, rects);
+            clear_aspects, &clear_value, rect_count, clear_regions);
+
+    if (clear_regions != clear_regions_local)
+        vkd3d_free(clear_regions);
 }
 
 static uint32_t clamp_float_to_uint32(float value, uint32_t max_value)
@@ -15874,6 +15923,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearRenderTargetView(d3d12_com
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     const struct d3d12_rtv_desc *rtv_desc = d3d12_rtv_desc_from_cpu_handle(rtv);
+    D3D12_BOX clear_regions_local[16], *clear_regions;
     VkClearValue clear_value;
     int i;
 
@@ -15953,8 +16003,17 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearRenderTargetView(d3d12_com
         copy_and_clamp_clear_color(rtv_desc->format->vk_format, clear_value.color.float32, color);
     }
 
+    /* Avoid compiler warning */
+    memset(clear_regions_local, 0, sizeof(clear_regions_local));
+
+    clear_regions = d3d12_clear_rect_to_clear_regions(rtv_desc->view,
+            rect_count, rects, clear_regions_local, ARRAY_SIZE(clear_regions_local));
+
     d3d12_command_list_clear_attachment(list, rtv_desc->resource, rtv_desc->view,
-            VK_IMAGE_ASPECT_COLOR_BIT, &clear_value, rect_count, rects);
+            VK_IMAGE_ASPECT_COLOR_BIT, &clear_value, rect_count, clear_regions);
+
+    if (clear_regions != clear_regions_local)
+        vkd3d_free(clear_regions);
 }
 
 struct vkd3d_clear_uav_info
