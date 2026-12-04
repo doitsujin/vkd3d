@@ -5689,7 +5689,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport1(d3d12_device_
                 return E_INVALIDARG;
             }
 
-            data->Impl = D3D12_ASYNC_COMMANDS_IMPL_NOT_SUPPORTED;
+            data->Impl = D3D12_ASYNC_COMMANDS_IMPL_NATIVE;
 
             TRACE("Impl %u.\n", data->Impl);
             return S_OK;
