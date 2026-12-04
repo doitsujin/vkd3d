@@ -16658,25 +16658,32 @@ static inline bool vkd3d_clear_uav_info_from_metadata(struct vkd3d_clear_uav_inf
     }
 }
 
-static void vkd3d_mask_uint_clear_color(uint32_t color[4], VkFormat vk_format)
+static void vkd3d_mask_int_clear_color(VkClearColorValue *color, const struct vkd3d_format *format)
 {
     unsigned int component_count, i;
 
-    switch (vk_format)
+    switch (format->vk_format)
     {
         case VK_FORMAT_R8_UINT:
+        case VK_FORMAT_R8_SINT:
         case VK_FORMAT_R16_UINT:
+        case VK_FORMAT_R16_SINT:
         case VK_FORMAT_R32_UINT:
+        case VK_FORMAT_R32_SINT:
             component_count = 1;
             break;
 
         case VK_FORMAT_R8G8_UINT:
+        case VK_FORMAT_R8G8_SINT:
         case VK_FORMAT_R16G16_UINT:
+        case VK_FORMAT_R16G16_SINT:
         case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32_SINT:
             component_count = 2;
             break;
 
         case VK_FORMAT_R32G32B32_UINT:
+        case VK_FORMAT_R32G32B32_SINT:
             component_count = 3;
             break;
 
@@ -16686,29 +16693,43 @@ static void vkd3d_mask_uint_clear_color(uint32_t color[4], VkFormat vk_format)
     }
 
     for (i = component_count; i < 4; i++)
-        color[i] = 0x0;
+        color->uint32[i] = 0x0;
 
     /* Need to mask the clear value, since apparently driver can saturate the clear value instead. */
-    switch (vk_format)
+    switch (format->vk_format)
     {
         case VK_FORMAT_R8_UINT:
         case VK_FORMAT_R8G8_UINT:
         case VK_FORMAT_R8G8B8A8_UINT:
             for (i = 0; i < 4; i++)
-                color[i] &= 0xffu;
+                color->uint32[i] &= 0xffu;
             break;
 
         case VK_FORMAT_R16_UINT:
         case VK_FORMAT_R16G16_UINT:
         case VK_FORMAT_R16G16B16A16_UINT:
             for (i = 0; i < 4; i++)
-                color[i] &= 0xffffu;
+                color->uint32[i] &= 0xffffu;
             break;
 
         case VK_FORMAT_A2B10G10R10_UINT_PACK32:
             for (i = 0; i < 3; i++)
-                color[i] &= 0x3ff;
-            color[3] &= 0x3;
+                color->uint32[i] &= 0x3ff;
+            color->uint32[3] &= 0x3;
+            break;
+
+        case VK_FORMAT_R8_SINT:
+        case VK_FORMAT_R8G8_SINT:
+        case VK_FORMAT_R8G8B8A8_SINT:
+            for (i = 0; i < 4; i++)
+                color->int32[i] = (int8_t)(color->int32[i] & 0xffu);
+            break;
+
+        case VK_FORMAT_R16_SINT:
+        case VK_FORMAT_R16G16_SINT:
+        case VK_FORMAT_R16G16B16A16_SINT:
+            for (i = 0; i < 4; i++)
+                color->int32[i] = (int16_t)(color->int32[i] & 0xffffu);
             break;
 
         default:
@@ -16906,7 +16927,7 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
             {
                 color = vkd3d_fixup_clear_uav_uint_color(list->device, args->clear_dxgi_format, color);
                 color = vkd3d_fixup_clear_uav_swizzle(list->device, format, color);
-                vkd3d_mask_uint_clear_color(color.uint32, uint_format->vk_format);
+                vkd3d_mask_int_clear_color(&color, uint_format);
             }
 
             switch (uint_format->vk_format)
@@ -17059,7 +17080,7 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
             memcpy(&color.uint32, values, sizeof(color.uint32));
             color = vkd3d_fixup_clear_uav_uint_color(list->device, args->clear_dxgi_format, color);
             color = vkd3d_fixup_clear_uav_swizzle(list->device, format, color);
-            vkd3d_mask_uint_clear_color(color.uint32, uint_format->vk_format);
+            vkd3d_mask_int_clear_color(&color, uint_format);
         }
 
         vk_subresource.aspectMask = format->vk_aspect_mask;
@@ -17191,7 +17212,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearUnorderedAccessViewUint(d3
 
             color = vkd3d_fixup_clear_uav_uint_color(list->device, clear_format->dxgi_format, color);
             color = vkd3d_fixup_clear_uav_swizzle(list->device, clear_format, color);
-            vkd3d_mask_uint_clear_color(color.uint32, uint_format->vk_format);
+            vkd3d_mask_int_clear_color(&color, uint_format);
         }
         else
         {
@@ -17226,7 +17247,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearUnorderedAccessViewUint(d3
             return;
         }
 
-        vkd3d_mask_uint_clear_color(color.uint32, uint_format->vk_format);
+        vkd3d_mask_int_clear_color(&color, uint_format);
 
         /* If the clear color is 0, we can safely use the existing view to perform the
          * clear since the bit pattern will not change. Otherwise, fill a scratch buffer
@@ -17251,7 +17272,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearUnorderedAccessViewUint(d3
     }
     else if (d3d12_resource_is_texture(resource_impl))
     {
-        vkd3d_mask_uint_clear_color(color.uint32, clear_format->vk_format);
+        vkd3d_mask_int_clear_color(&color, clear_format);
     }
 
     if (d3d12_resource_is_texture(resource_impl))
