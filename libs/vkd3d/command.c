@@ -9466,18 +9466,14 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
     d3d12_command_list_check_compute_barrier(list);
 }
 
-static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegion(d3d12_command_list_iface *iface,
-        ID3D12Resource *dst, UINT64 dst_offset, ID3D12Resource *src, UINT64 src_offset, UINT64 byte_count)
+static void d3d12_command_list_copy_buffer_region_impl(struct d3d12_command_list *list,
+        ID3D12Resource *dst, UINT64 dst_offset, ID3D12Resource *src, UINT64 src_offset, UINT64 byte_count,
+        bool sync_hazards)
 {
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct d3d12_resource *dst_resource, *src_resource;
     const struct vkd3d_vk_device_procs *vk_procs;
     VkCopyBufferInfo2 copy_info;
     VkBufferCopy2 buffer_copy;
-
-    TRACE("iface %p, dst_resource %p, dst_offset %#"PRIx64", src_resource %p, "
-            "src_offset %#"PRIx64", byte_count %#"PRIx64".\n",
-            iface, dst, dst_offset, src, src_offset, byte_count);
 
     d3d12_command_list_check_render_pass_validation(list, "CopyBufferRegion called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
@@ -9516,11 +9512,28 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegion(d3d12_command_
     VKD3D_BREADCRUMB_RESOURCE(dst_resource);
     VKD3D_BREADCRUMB_BUFFER_COPY(&buffer_copy);
 
-    d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, buffer_copy.dstOffset, buffer_copy.size,
-            !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+    if (sync_hazards)
+    {
+        d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, buffer_copy.dstOffset,
+                buffer_copy.size, !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+    }
+
     VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
 
     VKD3D_BREADCRUMB_COMMAND(COPY);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegion(d3d12_command_list_iface *iface,
+        ID3D12Resource *dst, UINT64 dst_offset, ID3D12Resource *src, UINT64 src_offset, UINT64 byte_count)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, dst_resource %p, dst_offset %#"PRIx64", src_resource %p, "
+            "src_offset %#"PRIx64", byte_count %#"PRIx64".\n",
+            iface, dst, dst_offset, src, src_offset, byte_count);
+
+    d3d12_command_list_copy_buffer_region_impl(list, dst,
+            dst_offset, src, src_offset, byte_count, true);
 }
 
 VkImageSubresourceLayers vk_image_subresource_layers_from_d3d12(
@@ -23349,8 +23362,17 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegions(d3d12_command
         UINT num_regions, ID3D12Resource *const *dest_buffers, const UINT64 *dest_offsets,
         ID3D12Resource *const *src_buffers, const UINT64 *src_offsets, const UINT64 *sizes)
 {
-    FIXME("iface %p, num_regions %u, dest_buffers %p, dest_offsets %p, src_buffers %p, src_offsets %p, sizes %p stub!\n",
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    unsigned int i;
+
+    TRACE("iface %p, num_regions %u, dest_buffers %p, dest_offsets %p, src_buffers %p, src_offsets %p, sizes %p.\n",
             iface, num_regions, dest_buffers, dest_offsets, src_buffers, src_offsets, sizes);
+
+    for (i = 0; i < num_regions; i++)
+    {
+        d3d12_command_list_copy_buffer_region_impl(list, dest_buffers[i],
+                dest_offsets[i], src_buffers[i], src_offsets[i], sizes[i], false);
+    }
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegions(d3d12_command_list_iface *iface,
