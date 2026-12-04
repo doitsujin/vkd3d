@@ -11749,12 +11749,11 @@ static unsigned int vkd3d_get_tile_index_from_region(const struct d3d12_sparse_i
         const D3D12_TILED_RESOURCE_COORDINATE *coord, const D3D12_TILE_REGION_SIZE *size,
         unsigned int tile_index_in_region);
 
-static void STDMETHODCALLTYPE d3d12_command_list_CopyTiles(d3d12_command_list_iface *iface,
+static void d3d12_command_list_copy_tiles_impl(struct d3d12_command_list *list,
         ID3D12Resource *tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *region_coord,
         const D3D12_TILE_REGION_SIZE *region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
-        D3D12_TILE_COPY_FLAGS flags)
+        D3D12_TILE_COPY_FLAGS flags, bool sync_hazards)
 {
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     struct d3d12_resource *tiled_res, *linear_res;
     VkImageMemoryBarrier2 vk_image_barrier;
@@ -11766,11 +11765,6 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTiles(d3d12_command_list_if
     VkBufferCopy2 buffer_copy;
     bool copy_to_buffer;
     unsigned int i;
-
-    TRACE("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
-            "buffer %p, buffer_offset %#"PRIx64", flags %#x.\n",
-            iface, tiled_resource, region_coord, region_size,
-            buffer, buffer_offset, flags);
 
     d3d12_command_list_check_render_pass_validation(list, "CopyTiles called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
@@ -11971,12 +11965,32 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTiles(d3d12_command_list_if
         copy_info.regionCount = 1;
         copy_info.pRegions = &buffer_copy;
 
-        d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, buffer_copy.dstOffset, buffer_copy.size,
-                !!((copy_to_buffer ? linear_res : tiled_res)->flags & VKD3D_RESOURCE_RESERVED));
+        if (sync_hazards)
+        {
+            d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, buffer_copy.dstOffset, buffer_copy.size,
+                    !!((copy_to_buffer ? linear_res : tiled_res)->flags & VKD3D_RESOURCE_RESERVED));
+        }
+
         VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
     }
 
     VKD3D_BREADCRUMB_COMMAND(COPY_TILES);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyTiles(d3d12_command_list_iface *iface,
+        ID3D12Resource *tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *region_coord,
+        const D3D12_TILE_REGION_SIZE *region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
+        D3D12_TILE_COPY_FLAGS flags)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
+            "buffer %p, buffer_offset %#"PRIx64", flags %#x.\n",
+            iface, tiled_resource, region_coord, region_size,
+            buffer, buffer_offset, flags);
+
+    d3d12_command_list_copy_tiles_impl(list, tiled_resource, region_coord,
+            region_size, buffer, buffer_offset, flags, true);
 }
 
 static VkResolveModeFlagBits vk_resolve_mode_from_d3d12(D3D12_RESOLVE_MODE mode)
@@ -23320,10 +23334,15 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTilesAsync(d3d12_command_li
         ID3D12Resource* tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *tile_region_start_coordinate,
         const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset, D3D12_TILE_COPY_FLAGS flags)
 {
-    FIXME("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
-            "buffer %p, buffer_offset %#"PRIx64", flags %#x stub!\n",
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, tiled_resource %p, region_coord %p, region_size %p, "
+            "buffer %p, buffer_offset %#"PRIx64", flags %#x.\n",
             iface, tiled_resource, tile_region_start_coordinate, tile_region_size,
             buffer, buffer_offset, flags);
+
+    d3d12_command_list_copy_tiles_impl(list, tiled_resource, tile_region_start_coordinate,
+            tile_region_size, buffer, buffer_offset, flags, false);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegionAsync(d3d12_command_list_iface *iface,
