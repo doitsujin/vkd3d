@@ -17714,7 +17714,7 @@ static void d3d12_command_list_add_query_lookup_range(struct d3d12_command_list 
 }
 
 static void d3d12_command_list_execute_query_resolve(struct d3d12_command_list *list,
-        const struct vkd3d_query_resolve_entry *entry)
+        const struct vkd3d_query_resolve_entry *entry, bool sync_hazards)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     size_t stride = d3d12_query_heap_type_get_data_size(entry->query_heap->desc.Type);
@@ -17742,8 +17742,12 @@ static void d3d12_command_list_execute_query_resolve(struct d3d12_command_list *
         copy_info.regionCount = 1;
         copy_info.pRegions = &copy_region;
 
-        d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, copy_region.dstOffset, copy_region.size,
-                !!(entry->dst_buffer->flags & VKD3D_RESOURCE_RESERVED));
+        if (sync_hazards)
+        {
+            d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, copy_region.dstOffset, copy_region.size,
+                    !!(entry->dst_buffer->flags & VKD3D_RESOURCE_RESERVED));
+        }
+
         VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
     }
     else
@@ -17764,7 +17768,7 @@ static void d3d12_command_list_flush_query_resolves(struct d3d12_command_list *l
     d3d12_command_list_check_end_of_command_list_cleanup(list);
 
     for (i = 0; i < list->query_resolve_count; i++)
-        d3d12_command_list_execute_query_resolve(list, &list->query_resolves[i]);
+        d3d12_command_list_execute_query_resolve(list, &list->query_resolves[i], true);
 
     list->query_resolve_count = 0;
 
@@ -17954,21 +17958,15 @@ static void d3d12_command_list_resolve_binary_occlusion_queries(struct d3d12_com
     VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
 }
 
-static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryData(d3d12_command_list_iface *iface,
+static void d3d12_command_list_resolve_query_data_impl(struct d3d12_command_list *list,
         ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT start_index, UINT query_count,
-        ID3D12Resource *dst_buffer, UINT64 aligned_dst_buffer_offset)
+        ID3D12Resource *dst_buffer, UINT64 aligned_dst_buffer_offset, bool sync_hazards)
 {
     struct d3d12_query_heap *query_heap = impl_from_ID3D12QueryHeap(heap);
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct d3d12_resource *buffer = impl_from_ID3D12Resource(dst_buffer);
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     size_t stride = d3d12_query_heap_type_get_data_size(query_heap->desc.Type);
     struct vkd3d_query_resolve_entry entry;
-
-    TRACE("iface %p, heap %p, type %#x, start_index %u, query_count %u, "
-            "dst_buffer %p, aligned_dst_buffer_offset %#"PRIx64".\n",
-            iface, heap, type, start_index, query_count,
-            dst_buffer, aligned_dst_buffer_offset);
 
     if (query_heap->flags & D3D12_QUERY_HEAP_FLAG_CPU_RESOLVE)
     {
@@ -18006,16 +18004,21 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryData(d3d12_command_
         if (list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE)
             d3d12_command_list_add_query_resolve(list, &entry);
         else
-            d3d12_command_list_execute_query_resolve(list, &entry);
+            d3d12_command_list_execute_query_resolve(list, &entry, sync_hazards);
     }
     else
     {
         d3d12_command_list_end_current_render_pass(list, true);
 
         d3d12_command_list_read_query_range(list, query_heap->vk_query_pool, start_index, query_count);
-        d3d12_command_list_mark_copy_buffer_write(list, buffer->res.vk_buffer,
-                buffer->mem.offset + aligned_dst_buffer_offset, sizeof(uint64_t),
-                !!(buffer->flags & VKD3D_RESOURCE_RESERVED));
+
+        if (sync_hazards)
+        {
+            d3d12_command_list_mark_copy_buffer_write(list, buffer->res.vk_buffer,
+                    buffer->mem.offset + aligned_dst_buffer_offset, sizeof(uint64_t),
+                    !!(buffer->flags & VKD3D_RESOURCE_RESERVED));
+        }
+
         VK_CALL(vkCmdCopyQueryPoolResults(list->cmd.vk_command_buffer, query_heap->vk_query_pool,
                 start_index, query_count, buffer->res.vk_buffer, buffer->mem.offset + aligned_dst_buffer_offset,
                 stride, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
@@ -18029,6 +18032,21 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryData(d3d12_command_
     VKD3D_BREADCRUMB_COOKIE(query_heap->cookie.index);
     VKD3D_BREADCRUMB_RESOURCE(buffer);
     VKD3D_BREADCRUMB_COMMAND(RESOLVE_QUERY);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryData(d3d12_command_list_iface *iface,
+        ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT start_index, UINT query_count,
+        ID3D12Resource *dst_buffer, UINT64 aligned_dst_buffer_offset)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, heap %p, type %#x, start_index %u, query_count %u, "
+            "dst_buffer %p, aligned_dst_buffer_offset %#"PRIx64".\n",
+            iface, heap, type, start_index, query_count,
+            dst_buffer, aligned_dst_buffer_offset);
+
+    d3d12_command_list_resolve_query_data_impl(list, heap, type, start_index,
+            query_count, dst_buffer, aligned_dst_buffer_offset, true);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_SetPredication(d3d12_command_list_iface *iface,
@@ -23377,8 +23395,13 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryDataAsync(d3d12_com
         ID3D12QueryHeap *query_heap, D3D12_QUERY_TYPE type, UINT start_index, UINT num_queries, ID3D12Resource *dest_buffer,
         UINT64 dest_offset)
 {
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
     FIXME("iface %p, query_heap %p, type %#x, start_index %u num_queries %u, dest_buffer %p, dest_offset %"PRIu64" stub!\n",
             iface, query_heap, type, start_index, num_queries, dest_buffer, dest_offset);
+
+    d3d12_command_list_resolve_query_data_impl(list, query_heap, type,
+            start_index, num_queries, dest_buffer, dest_offset, false);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundDepthStencilView(d3d12_command_list_iface *iface,
