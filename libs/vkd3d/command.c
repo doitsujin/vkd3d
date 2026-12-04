@@ -16850,6 +16850,100 @@ static void d3d12_command_list_clear_uav_builtin_ensure_visible_stage(struct d3d
     list->cmd.clear_uav.has_visible_clear_stage = true;
 }
 
+static bool d3d12_clear_format_get_fill_buffer_pattern(const struct vkd3d_format *format,
+        const VkClearColorValue *clear_color, uint32_t *fill_pattern)
+{
+    VkClearColorValue zero_pattern;
+
+    /* Clearing to zero is trivial regardless of the format */
+    memset(zero_pattern.uint32, 0, sizeof(zero_pattern.uint32));
+
+    if (!memcmp(clear_color->uint32, zero_pattern.uint32, sizeof(zero_pattern)))
+    {
+        *fill_pattern = 0;
+        return true;
+    }
+
+    switch (format->vk_format)
+    {
+        case VK_FORMAT_R32_UINT:
+        case VK_FORMAT_R32_SINT:
+        case VK_FORMAT_R32_SFLOAT:
+            *fill_pattern = clear_color->uint32[0];
+            return true;
+
+        case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32_SINT:
+        case VK_FORMAT_R32G32_SFLOAT:
+            if (clear_color->uint32[1] != clear_color->uint32[0])
+                return false;
+
+            *fill_pattern = clear_color->uint32[0];
+            return true;
+
+        case VK_FORMAT_R32G32B32A32_UINT:
+        case VK_FORMAT_R32G32B32A32_SINT:
+        case VK_FORMAT_R32G32B32A32_SFLOAT:
+            if (clear_color->uint32[1] != clear_color->uint32[0] ||
+                clear_color->uint32[2] != clear_color->uint32[0] ||
+                clear_color->uint32[3] != clear_color->uint32[0])
+                return false;
+
+            *fill_pattern = clear_color->uint32[0];
+            return true;
+
+        case VK_FORMAT_R16_UINT:
+        case VK_FORMAT_R16_SINT:
+            *fill_pattern = (clear_color->uint32[0] & 0xffffu) * 0x00010001u;
+            return true;
+
+        case VK_FORMAT_R16G16_UINT:
+        case VK_FORMAT_R16G16_SINT:
+            *fill_pattern = (clear_color->uint32[0] & 0xffffu) |
+                    (clear_color->uint32[1] << 16);
+            return true;
+
+        case VK_FORMAT_R16G16B16A16_UINT:
+        case VK_FORMAT_R16G16B16A16_SINT:
+            if (clear_color->uint32[2] != clear_color->uint32[0] ||
+                clear_color->uint32[3] != clear_color->uint32[1])
+                return false;
+
+            *fill_pattern = (clear_color->uint32[0] & 0xffffu) |
+                            (clear_color->uint32[1] << 16);
+            return true;
+
+        case VK_FORMAT_R8_UINT:
+        case VK_FORMAT_R8_SINT:
+            *fill_pattern = (clear_color->uint32[0] & 0xffu) * 0x01010101u;
+            return true;
+
+        case VK_FORMAT_R8G8_UINT:
+        case VK_FORMAT_R8G8_SINT:
+            *fill_pattern = ((clear_color->uint32[0] & 0xffu) |
+                    ((clear_color->uint32[1] & 0xffu) << 8)) * 0x00010001u;
+            return true;
+
+        case VK_FORMAT_R8G8B8A8_UINT:
+        case VK_FORMAT_R8G8B8A8_SINT:
+            *fill_pattern = (clear_color->uint32[0] & 0xffu) |
+                    ((clear_color->uint32[1] & 0xffu) << 8) |
+                    ((clear_color->uint32[2] & 0xffu) << 16) |
+                    ((clear_color->uint32[3] & 0xffu) << 24);
+            return true;
+
+        case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+            *fill_pattern = (clear_color->uint32[0] & 0x3ffu) |
+                ((clear_color->uint32[1] & 0x3ffu) << 10) |
+                ((clear_color->uint32[2] & 0x3ffu) << 20) |
+                ((clear_color->uint32[3] & 0x3u) << 30);
+            return true;
+
+        default:
+            return false;
+    }
+}
+
 static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list,
         struct d3d12_resource *resource, const struct vkd3d_clear_uav_info *args, const void *values,
         UINT rect_count, const D3D12_RECT *rects, bool is_float)
@@ -16857,7 +16951,6 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     const struct vkd3d_format *uint_format;
     const struct vkd3d_format *format;
-    static uint32_t zero_pattern[4];
 
     format = vkd3d_get_format(list->device, args->clear_dxgi_format, false);
 
@@ -16901,57 +16994,25 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
             }
         }
 
-        /* Clearing to zero is trivial no matter the format. */
-        if (memcmp(values, zero_pattern, sizeof(zero_pattern)) == 0)
-        {
-            fill_pattern = 0;
-        }
-        else if (is_float)
-        {
-            const float *f32_values = values;
-            memcpy(&fill_pattern, values, sizeof(fill_pattern));
+        memcpy(color.uint32, values, sizeof(color.uint32));
 
-            switch (args->clear_dxgi_format)
+        if (is_float)
+        {
+            if (!d3d12_clear_format_get_fill_buffer_pattern(format, &color, &fill_pattern))
             {
-                case DXGI_FORMAT_R32_FLOAT:
-                    /* Only float format that we can trivially understand how to interpret as u32.
-                     * TYPELESS is not allowed here. */
-                    break;
-
-                case DXGI_FORMAT_R32G32_FLOAT:
-                    /* Multi-component is fine as long as all clear values agree. */
-                    if (f32_values[1] != f32_values[0])
-                        return false;
-                    break;
-
-                case DXGI_FORMAT_R32G32B32A32_FLOAT:
-                    if (f32_values[1] != f32_values[0] ||
-                        f32_values[2] != f32_values[0] ||
-                        f32_values[3] != f32_values[0])
-                    {
-                        return false;
-                    }
-                    break;
-
-                default:
-                    /* TODO: We don't know how to convert the format. Requires spec-accurate rounding behavior.
-                     * For FP formats this is possible, but for UNORM/SNORM we cannot guarantee invariance
-                     * with GPU behavior since rounding rules are not exactly defined. */
-                    FIXME_ONCE("Could have achieved fast buffer clear of format #%x, but no impl is available.\n",
-                             args->clear_dxgi_format);
-                    return false;
+                /* TODO: We don't know how to convert the format. Requires spec-accurate rounding behavior.
+                 * For FP formats this is possible, but for UNORM/SNORM we cannot guarantee invariance
+                 * with GPU behavior since rounding rules are not exactly defined. */
+                FIXME_ONCE("Could have achieved fast buffer clear of format #%x, but no impl is available.\n",
+                        args->clear_dxgi_format);
+                return false;
             }
         }
         else /* uint path */
         {
             /* Format reinterpretation is much easier when working in uint. */
-            uint32_t bytes_per_component;
-            uint32_t num_components;
-
             if (!uint_format)
                 return false;
-
-            memcpy(color.uint32, values, sizeof(color.uint32));
 
             if (args->clear_dxgi_format)
             {
@@ -16960,77 +17021,8 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
                 vkd3d_mask_int_clear_color(&color, uint_format);
             }
 
-            switch (uint_format->vk_format)
-            {
-                case VK_FORMAT_R32_UINT:
-                    num_components = 1;
-                    bytes_per_component = 4;
-                    break;
-
-                case VK_FORMAT_R32G32_UINT:
-                    num_components = 2;
-                    bytes_per_component = 4;
-                    break;
-
-                case VK_FORMAT_R32G32B32A32_UINT:
-                    num_components = 4;
-                    bytes_per_component = 4;
-                    break;
-
-                case VK_FORMAT_R16_UINT:
-                    num_components = 1;
-                    bytes_per_component = 2;
-                    break;
-
-                case VK_FORMAT_R16G16_UINT:
-                    num_components = 2;
-                    bytes_per_component = 2;
-                    break;
-
-                case VK_FORMAT_R16G16B16A16_UINT:
-                    num_components = 4;
-                    bytes_per_component = 2;
-                    break;
-
-                case VK_FORMAT_R8_UINT:
-                    num_components = 1;
-                    bytes_per_component = 1;
-                    break;
-
-                case VK_FORMAT_R8G8_UINT:
-                    num_components = 2;
-                    bytes_per_component = 1;
-                    break;
-
-                case VK_FORMAT_R8G8B8A8_UINT:
-                    num_components = 4;
-                    bytes_per_component = 1;
-                    break;
-
-                default:
-                    return false;
-            }
-
-            if (num_components * bytes_per_component > sizeof(uint32_t))
-            {
-                /* We can allow the copy as long as the components agree.
-                 * Technically we could allow a RGRG packing style for 16-bit, but
-                 * no need to overcomplicate this. */
-                for (i = 1; i < num_components; i++)
-                    if (color.uint32[0] != color.uint32[i])
-                        return false;
-                num_components = sizeof(uint32_t) / bytes_per_component;
-            }
-
-            /* Pack the components together into one u32 payload. */
-            for (i = 0; i < num_components; i++)
-                memcpy(void_ptr_offset(&fill_pattern, i * bytes_per_component), &color.uint32[i], bytes_per_component);
-
-            /* Splat as necessary. */
-            if (num_components * bytes_per_component == 1)
-                fill_pattern = 0x01010101 * fill_pattern;
-            else if (num_components * bytes_per_component == 2)
-                fill_pattern = 0x00010001 * fill_pattern;
+            if (!d3d12_clear_format_get_fill_buffer_pattern(uint_format, &color, &fill_pattern))
+                return false;
         }
 
         /* For other ClearUAVFloat() formats, be conservative.
@@ -17070,9 +17062,12 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
     {
         VkImageSubresourceRange vk_subresource_range;
         VkImageSubresourceLayers vk_subresource;
+        uint32_t zero_pattern[4];
         VkClearColorValue color;
         VkExtent3D view_extent;
         uint32_t layer_count;
+
+        memset(zero_pattern, 0, sizeof(zero_pattern));
 
         /* CmdClearColorImage only clears full subresources.
          * It would be UB to try to clear the full subresource more than once. */
@@ -17090,7 +17085,7 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
 
         /* If we're clearing an integer format image, we can only clear it with proper SINT format,
          * otherwise we risk clearing with a value that is out of range of the SINT format which will create undefined values.
-		 * Fallback to normal descriptors. This path can probably be improved with lots of extra code to check for ranges, etc. */
+         * Fallback to normal descriptors. This path can probably be improved with lots of extra code to check for ranges, etc. */
         if (!is_float && format->type != VKD3D_FORMAT_TYPE_UINT && memcmp(values, zero_pattern, sizeof(zero_pattern)) != 0)
             return false;
 
@@ -17164,8 +17159,7 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
      * very unfortunate behavior from 11on12 where ClearUAV are implicitly barriers, similar to how
      * transfer ops work. Too many cases in the wild where this stuff just breaks,
      * so be conservative. */
-	d3d12_command_list_register_clear_uav_pending(&list->cmd.clear_uav, resource, true);
-
+    d3d12_command_list_register_clear_uav_pending(&list->cmd.clear_uav, resource, true);
     return true;
 }
 
