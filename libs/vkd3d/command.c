@@ -23382,11 +23382,54 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundDepthStencilView(d3d1
             clear_aspects, &clear_value, num_regions, regions);
 }
 
+static void vk_clear_value_from_d3d12_clear_data(VkClearValue *clear_value, const D3D12_CLEAR_DATA *clear_data, const struct vkd3d_format *format)
+{
+    if (format->type == VKD3D_FORMAT_TYPE_UINT || format->type == VKD3D_FORMAT_TYPE_SINT)
+    {
+        memcpy(clear_value->color.uint32, clear_data->Uints, sizeof(clear_value->color.uint32));
+        vkd3d_mask_int_clear_color(&clear_value->color, format);
+    }
+    else
+    {
+        copy_and_clamp_clear_color(format->vk_format, clear_value->color.float32, clear_data->Floats);
+    }
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundRenderTargetViews(d3d12_command_list_iface *iface,
         UINT render_target_mask, const D3D12_CLEAR_DATA *clear_values, const UINT *num_regions, const D3D12_BOX *const *regions)
 {
-    FIXME("iface %p, render_target_mask %#x, clear_values %p, num_regions %p, regions %p stub!\n",
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    const struct d3d12_rtv_desc *rtv_desc;
+    VkClearValue clear_value;
+    uint32_t rtv_index;
+
+    TRACE("iface %p, render_target_mask %#x, clear_values %p, num_regions %p, regions %p.\n",
             iface, render_target_mask, clear_values, num_regions, regions);
+
+    d3d12_command_list_flush_dgc_batch(list);
+
+    list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW;
+
+    render_target_mask &= (1u << D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT) - 1u;
+
+    while (render_target_mask)
+    {
+        rtv_index = vkd3d_bitmask_iter32(&render_target_mask);
+        rtv_desc = &list->rtvs[rtv_index];
+
+        if (!rtv_desc->view)
+        {
+            WARN("No rtv bound at slot %u.\n", rtv_index);
+            continue;
+        }
+
+        vk_clear_value_from_d3d12_clear_data(&clear_value, &clear_values[rtv_index], rtv_desc->format);
+
+        d3d12_command_list_clear_attachment(list, rtv_desc->resource, rtv_desc->view,
+                VK_IMAGE_ASPECT_COLOR_BIT, &clear_value,
+                (num_regions && regions) ? num_regions[rtv_index] : 0u,
+                (num_regions && regions) ? regions[rtv_index] : 0u);
+    }
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_ClearTextureSubresources(d3d12_command_list_iface *iface,
