@@ -23347,8 +23347,39 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryDataAsync(d3d12_com
 static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundDepthStencilView(d3d12_command_list_iface *iface,
         D3D12_CLEAR_FLAGS clear_flags, FLOAT depth, UINT8 stencil, UINT num_regions, const D3D12_BOX *regions)
 {
-    FIXME("iface %p, clear_flags %#x, depth %f, stencil %#x, num_regions %u, regions %p stub!\n",
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    const union VkClearValue clear_value = {.depthStencil = {depth, stencil}};
+    VkImageAspectFlags clear_aspects = 0;
+
+    TRACE("iface %p, clear_flags %#x, depth %f, stencil %#x, num_regions %u, regions %p.\n",
             iface, clear_flags, depth, (unsigned int)stencil, num_regions, regions);
+
+    if (!list->dsv.view)
+    {
+        WARN("No dsv bound.\n");
+        return;
+    }
+
+    d3d12_command_list_flush_dgc_batch(list);
+
+    list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW;
+
+    if (clear_flags & D3D12_CLEAR_FLAG_DEPTH)
+        clear_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+
+    if (clear_flags & D3D12_CLEAR_FLAG_STENCIL)
+        clear_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+
+    clear_aspects &= list->dsv.format->vk_aspect_mask;
+
+    if (!clear_aspects)
+    {
+        WARN("Not clearing any aspects.\n");
+        return;
+    }
+
+    d3d12_command_list_clear_attachment(list, list->dsv.resource, list->dsv.view,
+            clear_aspects, &clear_value, num_regions, regions);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundRenderTargetViews(d3d12_command_list_iface *iface,
