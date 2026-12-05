@@ -2841,3 +2841,283 @@ void test_clear_bound_rtv_dsv(void)
     ID3D12GraphicsCommandList12_Release(list12);
     destroy_test_context(&context);
 }
+
+void test_fill_buffers(void)
+{
+    D3D12_FEATURE_DATA_ASYNC_COMMANDS async_commands;
+    D3D12_HEAP_PROPERTIES heap_properties;
+    ID3D12DescriptorHeap *descriptor_heap;
+    ID3D12GraphicsCommandList12 *list12;
+    D3D12_FILL_BUFFER_DESC *fill_desc;
+    D3D12_RESOURCE_DESC resource_desc;
+    struct test_context context;
+    struct resource_readback rb;
+    ID3D12Resource *resource;
+    UINT64 dst_offset;
+    unsigned int i, j;
+    HRESULT hr;
+
+    static const struct
+    {
+        DXGI_FORMAT format;
+        uint32_t byte_size;
+        uint32_t rep_count;
+        D3D12_CLEAR_DATA clear_data;
+        uint8_t expected_bytes[16];
+    }
+    tests[] =
+    {
+        /* Unaligned fills */
+        { DXGI_FORMAT_UNKNOWN, 1, 1, { .Bytes = { 0xae } } },
+        { DXGI_FORMAT_R8_UINT, 1, 3, { .Uints = { 0xdeadbeef } }, { 0xef } },
+
+        /* Large fill pattern */
+        { DXGI_FORMAT_UNKNOWN, 16, 7, { .Bytes = {
+                0x01, 0x02, 0x03, 0x04,
+                0x11, 0x12, 0x13, 0x14,
+                0x21, 0x22, 0x23, 0x24,
+                0x31, 0x32, 0x33, 0x34,
+        } } },
+
+        /* Large pattern with one use only */
+        { DXGI_FORMAT_UNKNOWN, 16, 1, { .Bytes = {
+                0x05, 0x06, 0x07, 0x08,
+                0x15, 0x16, 0x17, 0x18,
+                0x25, 0x26, 0x27, 0x28,
+                0x35, 0x36, 0x37, 0x38,
+        } } },
+
+        /* Large pattern that can be promoted to dwords */
+        { DXGI_FORMAT_UNKNOWN, 12, 6, { .Bytes = {
+                0x41, 0x42, 0x43, 0x44,
+                0x41, 0x42, 0x43, 0x44,
+                0x41, 0x42, 0x43, 0x44,
+        } } },
+
+        /* Large pattern that can be promoted to dwords */
+        { DXGI_FORMAT_UNKNOWN, 8, 2, { .Bytes = {
+                0x51, 0x52, 0x51, 0x52,
+                0x51, 0x52, 0x51, 0x52,
+        } } },
+
+        /* Large pattern that cannot be promoted */
+        { DXGI_FORMAT_UNKNOWN, 8, 3, { .Bytes = {
+                0x61, 0x62, 0x61, 0x62,
+                0x61, 0x62, 0x61, 0x62,
+        } } },
+
+        /* Two-byte patterns */
+        { DXGI_FORMAT_UNKNOWN, 2, 3, { .Bytes = { 0x71, 0x72 } } },
+        { DXGI_FORMAT_UNKNOWN, 2, 2, { .Bytes = { 0x73, 0x74 } } },
+
+        /* Test various formatted clears */
+        { DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 3, { .Floats = { 0.5f, 1.0f, 2.0f, 3.0f } }, {
+                0x00, 0x00, 0x00, 0x3f,
+                0x00, 0x00, 0x80, 0x3f,
+                0x00, 0x00, 0x00, 0x40,
+                0x00, 0x00, 0x40, 0x40,
+        } },
+
+        { DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 2, { .Floats = { 6.5f, 6.5f, 6.5f, 6.5f } }, {
+                0x00, 0x00, 0xd0, 0x40,
+                0x00, 0x00, 0xd0, 0x40,
+                0x00, 0x00, 0xd0, 0x40,
+                0x00, 0x00, 0xd0, 0x40,
+        } },
+
+        { DXGI_FORMAT_R10G10B10A2_UINT, 4, 8, { .Uints = { 0x123, 0x456, 0x789, 0x3 } }, { 0x23, 0x59, 0x91, 0xf8 } },
+
+        { DXGI_FORMAT_R8_UNORM, 1, 4, { .Floats = { 0.33f } }, { 0x54 } },
+        { DXGI_FORMAT_R8G8_UNORM, 2, 2, { .Floats = { 0.66f, 1.0f } }, { 0xa8, 0xff } },
+
+        { DXGI_FORMAT_R8_SINT, 1, 8, { .Sints = { -3 } }, { 0xfd } },
+        { DXGI_FORMAT_R8G8_SINT, 2, 6, { .Sints = { -4, 5 } }, { 0xfc, 0x05 } },
+
+        { DXGI_FORMAT_R8G8B8A8_UINT, 4, 1, { .Uints = { 0x80, 0x81, 0x82, 0x83 } }, { 0x80, 0x81, 0x82, 0x83 } },
+        { DXGI_FORMAT_R8G8B8A8_UINT, 4, 20, { .Uints = { 0x90, 0x91, 0x92, 0x93 } }, { 0x90, 0x91, 0x92, 0x93 } },
+
+        { DXGI_FORMAT_R16G16_UINT, 4, 1, { .Uints = { 0xa1a0, 0xa3a2 } }, { 0xa0, 0xa1, 0xa2, 0xa3 } },
+        { DXGI_FORMAT_R16G16_UINT, 4, 21, { .Uints = { 0xb1b0, 0xb3b2 } }, { 0xb0, 0xb1, 0xb2, 0xb3 } },
+
+        { DXGI_FORMAT_R16G16B16A16_UINT, 8, 3, { .Uints = { 0xc1c0, 0xc3c2, 0xffffc5c4, 0xc7c6 } }, {
+                0xc0, 0xc1, 0xc2, 0xc3,
+                0xc4, 0xc5, 0xc6, 0xc7,
+        } },
+
+        { DXGI_FORMAT_R32_UINT, 4, 6, { .Uints = { 0xdeadbeef } }, { 0xef, 0xbe, 0xad, 0xde } },
+        { DXGI_FORMAT_R32G32_UINT, 8, 7, { .Uints = { 0xf00, 0xba2} }, {
+                0x00, 0x0f, 0x00, 0x00,
+                0xa2, 0x0b, 0x00, 0x00,
+        } },
+    };
+
+    D3D12_FILL_BUFFER_DESC batched_desc[ARRAY_SIZE(tests)];
+
+    if (!init_compute_test_context(&context))
+        return;
+
+    memset(&async_commands, 0, sizeof(async_commands));
+    hr = ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_ASYNC_COMMANDS, &async_commands, sizeof(async_commands));
+
+    if (FAILED(hr) || async_commands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NOT_SUPPORTED)
+    {
+        skip("Async commands not supported.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    ok(async_commands.Impl != D3D12_ASYNC_COMMANDS_IMPL_FALLBACK, "Got fallback implementation, which is supposed to be opt-in.\n");
+
+    hr = ID3D12GraphicsCommandList_QueryInterface(context.list, &IID_ID3D12GraphicsCommandList12, (void **)&list12);
+    ok(hr == S_OK, "Failed to query ID3D12GraphicsCommandList12, hr %d.\n", (int)hr);
+
+    descriptor_heap = create_gpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096);
+
+    memset(&heap_properties, 0, sizeof(heap_properties));
+    heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    memset(&resource_desc, 0, sizeof(resource_desc));
+    resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    resource_desc.Width = 65535u;
+    resource_desc.Height = 1;
+    resource_desc.DepthOrArraySize = 1;
+    resource_desc.SampleDesc.Count = 1;
+    resource_desc.MipLevels = 1;
+    resource_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+            &resource_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&resource);
+    ok(hr == S_OK, "Failed to create buffer, hr %#x.\n", (int)hr);
+
+    memset(batched_desc, 0, sizeof(batched_desc));
+
+    dst_offset = 0;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        dst_offset += tests[i].byte_size;
+        dst_offset &= -tests[i].byte_size;
+
+        fill_desc = &batched_desc[i];
+        fill_desc->pBuffer = resource;
+        fill_desc->Offset = dst_offset;
+        fill_desc->Format = tests[i].format;
+        fill_desc->FillValue = tests[i].clear_data;
+        fill_desc->RepeatCount = tests[i].rep_count;
+
+        if (!fill_desc->Format)
+            fill_desc->RawPatternSizeInBytes = tests[i].byte_size;
+
+        dst_offset += tests[i].byte_size * tests[i].rep_count;
+    }
+
+    assert(dst_offset <= resource_desc.Width);
+
+    ID3D12GraphicsCommandList12_SetDescriptorHeaps(list12, 1, &descriptor_heap);
+    ID3D12GraphicsCommandList12_FillBuffers(list12, ARRAY_SIZE(batched_desc), batched_desc);
+    transition_resource_state(context.list, resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    get_buffer_readback_with_command_list(resource, DXGI_FORMAT_R8_UINT, &rb, context.queue, context.list);
+
+    dst_offset = 0;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        vkd3d_test_set_context("Test %u", i);
+
+        dst_offset += tests[i].byte_size;
+        dst_offset &= -tests[i].byte_size;
+
+        for (j = 0; j < tests[i].byte_size * tests[i].rep_count; j++)
+        {
+            const uint8_t *expected_bytes = tests[i].format
+                    ? tests[i].expected_bytes
+                    : tests[i].clear_data.Bytes;
+
+            uint32_t got = get_readback_uint8(&rb, dst_offset + j, 0);
+            uint32_t expected = expected_bytes[j % tests[i].byte_size];
+
+            ok(got == expected, "Got %#x, expected %#x at %u.\n", got, expected, j);
+        }
+
+        dst_offset += tests[i].byte_size * tests[i].rep_count;
+    }
+    vkd3d_test_set_context(NULL);
+
+    release_resource_readback(&rb);
+    reset_command_list(context.list, context.allocator);
+
+    ID3D12Resource_Release(resource);
+
+    /* Stress-test very large buffers that exceed typical view sizes */
+    resource_desc.Width = 3ull << 29; /* 1.5GiB */
+
+    hr = ID3D12Device_CreateCommittedResource(context.device, &heap_properties, D3D12_HEAP_FLAG_NONE,
+            &resource_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&resource);
+    ok(hr == S_OK, "Failed to create buffer, hr %#x.\n", (int)hr);
+
+    /* Test filling the entire buffer with a trivial dword pattern */
+    fill_desc = &batched_desc[0];
+
+    memset(fill_desc, 0, sizeof(*fill_desc));
+    fill_desc->pBuffer = resource;
+    fill_desc->Offset = 0;
+    fill_desc->FillValue.Uints[0] = 0xdeadbeef;
+    fill_desc->RawPatternSizeInBytes = sizeof(uint32_t);
+    fill_desc->RepeatCount = resource_desc.Width / fill_desc->RawPatternSizeInBytes;
+
+    ID3D12GraphicsCommandList12_SetDescriptorHeaps(list12, 1, &descriptor_heap);
+    ID3D12GraphicsCommandList12_FillBuffers(list12, 1, fill_desc);
+    transition_resource_state(context.list, resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    get_buffer_readback_with_command_list(resource, DXGI_FORMAT_R32_TYPELESS, &rb, context.queue, context.list);
+
+    for (i = 0; i < 256; i++)
+    {
+        uint32_t got_start = get_readback_uint(&rb, i, 0, 0);
+        uint32_t got_end = get_readback_uint(&rb, fill_desc->RepeatCount - i - 1, 0, 0);
+        uint32_t expected = fill_desc->FillValue.Uints[0];
+
+        ok(got_start == expected, "Got %#x, expected %#x at %u.\n", got_start, expected, i);
+        ok(got_end == expected, "Got %#x, expected %#x at %u.\n", got_end, expected, i);
+    }
+
+    release_resource_readback(&rb);
+    reset_command_list(context.list, context.allocator);
+
+    transition_resource_state(context.list, resource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    /* Test overwriting all but the first and last elements with a typed pattern */
+    memset(fill_desc, 0, sizeof(*fill_desc));
+    fill_desc->pBuffer = resource;
+    fill_desc->Offset = sizeof(uint32_t);
+    fill_desc->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    fill_desc->FillValue.Floats[0] = 1.0f;
+    fill_desc->FillValue.Floats[1] = 0.66f;
+    fill_desc->FillValue.Floats[2] = 0.33f;
+    fill_desc->FillValue.Floats[3] = 0.0f;
+    fill_desc->RepeatCount = resource_desc.Width / sizeof(uint32_t) - 2u;
+
+    ID3D12GraphicsCommandList12_SetDescriptorHeaps(list12, 1, &descriptor_heap);
+    ID3D12GraphicsCommandList12_FillBuffers(list12, 1, fill_desc);
+    transition_resource_state(context.list, resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    get_buffer_readback_with_command_list(resource, DXGI_FORMAT_R32_TYPELESS, &rb, context.queue, context.list);
+
+    for (i = 0; i < 256; i++)
+    {
+        uint32_t got_start = get_readback_uint(&rb, i, 0, 0);
+        uint32_t got_end = get_readback_uint(&rb, resource_desc.Width / sizeof(uint32_t) - i - 1, 0, 0);
+        uint32_t expected = i ? 0x0054a8ffu : 0xdeadbeefu;
+
+        ok(got_start == expected, "Got %#x, expected %#x at %u.\n", got_start, expected, i);
+        ok(got_end == expected, "Got %#x, expected %#x at %u.\n", got_end, expected, i);
+    }
+
+    release_resource_readback(&rb);
+
+    ID3D12DescriptorHeap_Release(descriptor_heap);
+    ID3D12Resource_Release(resource);
+    ID3D12GraphicsCommandList12_Release(list12);
+    destroy_test_context(&context);
+}

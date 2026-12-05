@@ -625,3 +625,4 @@ decl_test(test_partial_graphics_program_creation);
 decl_test(test_partial_graphics_program_rendering);
 decl_test(test_check_feature_support1);
 decl_test(test_clear_bound_rtv_dsv);
+decl_test(test_fill_buffers);
