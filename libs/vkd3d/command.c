@@ -23581,10 +23581,394 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearTextureSubresources(d3d12_
     FIXME("iface %p, num_descs %u, clear_descs %p stub!\n", iface, num_descs, clear_descs);
 }
 
+static bool d3d12_command_list_fill_buffer_validate_desc(struct d3d12_command_list *list,
+        const D3D12_FILL_BUFFER_DESC *desc)
+{
+    const struct d3d12_resource *dst_resource = impl_from_ID3D12Resource(desc->pBuffer);
+    const struct vkd3d_format *format;
+    VkDeviceSize alignment;
+
+    if (desc->Format)
+    {
+        format = vkd3d_get_format(list->device, desc->Format, false);
+
+        if (!format || format->type == VKD3D_FORMAT_TYPE_TYPELESS ||
+                !(format->vk_format_features_buffer & VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT))
+        {
+            WARN("Invalid format %u.\n", format->dxgi_format);
+            return false;
+        }
+
+        alignment = format->byte_count;
+    }
+    else
+    {
+        /* Only pattern sizes of 1, 2, 4, 8, 12, 16 are allowed */
+        if (!desc->RawPatternSizeInBytes || (desc->RawPatternSizeInBytes > 2u && (desc->RawPatternSizeInBytes & 0x3u)))
+        {
+            WARN("Invalid pattern size %u.\n", desc->RawPatternSizeInBytes);
+            return false;
+        }
+
+        alignment = min(desc->RawPatternSizeInBytes, 4u);
+    }
+
+    if ((dst_resource->res.va + desc->Offset) & (alignment - 1u))
+    {
+        WARN("Base address not aligned to %"PRIu64".\n", alignment);
+        return false;
+    }
+
+    return true;
+}
+
+static bool d3d12_command_list_fill_buffer_use_update(struct d3d12_command_list *list,
+        const D3D12_FILL_BUFFER_DESC *desc, VkDeviceSize *fill_size)
+{
+    const struct d3d12_resource *dst_resource = impl_from_ID3D12Resource(desc->pBuffer);
+    const struct vkd3d_format *format;
+
+    if (desc->RepeatCount != 1u)
+        return false;
+
+    /* Offset and size need to be dword-aligned */
+    if ((dst_resource->res.va + desc->Offset) & 0x3u)
+        return false;
+
+    if (!desc->Format)
+    {
+        if ((*fill_size = desc->RawPatternSizeInBytes) & 0x3u)
+            return false;
+
+        return true;
+    }
+
+    format = vkd3d_get_format(list->device, desc->Format, false);
+
+    switch (format->vk_format)
+    {
+        case VK_FORMAT_R32_UINT:
+        case VK_FORMAT_R32_SINT:
+        case VK_FORMAT_R32_SFLOAT:
+        case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32_SINT:
+        case VK_FORMAT_R32G32_SFLOAT:
+        case VK_FORMAT_R32G32B32A32_UINT:
+        case VK_FORMAT_R32G32B32A32_SINT:
+        case VK_FORMAT_R32G32B32A32_SFLOAT:
+            *fill_size = format->byte_count;
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+static bool d3d12_command_list_fill_buffer_use_clear(struct d3d12_command_list *list,
+        const D3D12_FILL_BUFFER_DESC *desc, VkDeviceSize *fill_size, uint32_t *fill_pattern)
+{
+    const struct d3d12_resource *dst_resource = impl_from_ID3D12Resource(desc->pBuffer);
+    const struct vkd3d_format *format;
+    unsigned int i, byte_mask;
+    VkClearValue clear_value;
+
+    /* Offset and size need to be dword-aligned */
+    if ((dst_resource->res.va + desc->Offset) & 0x3u)
+        return false;
+
+    if (desc->Format)
+    {
+        format = vkd3d_get_format(list->device, desc->Format, false);
+        assert(format);
+
+        if ((*fill_size = (desc->RepeatCount * format->byte_count)) & 0x3u)
+            return false;
+
+        vk_clear_value_from_d3d12_clear_data(&clear_value, &desc->FillValue, format);
+        return d3d12_clear_format_get_fill_buffer_pattern(format, &clear_value.color, fill_pattern);
+    }
+    else
+    {
+        if ((*fill_size = (desc->RepeatCount * desc->RawPatternSizeInBytes)) & 0x3u)
+            return false;
+
+        /* Since only sizes of 1, 2, or multiples of dwords are aligned, we only
+         * need to check that all dwords are equal for multi-dword paterns */
+        for (i = sizeof(*fill_pattern); i < desc->RawPatternSizeInBytes; i += sizeof(*fill_pattern))
+        {
+            if (memcmp(&desc->FillValue.Bytes[0], &desc->FillValue.Bytes[i], sizeof(*fill_pattern)))
+                return false;
+        }
+
+        /* Assemble actual fill dword, repeat bytes as needed */
+        byte_mask = min(desc->RawPatternSizeInBytes, sizeof(*fill_pattern)) - 1u;
+
+        *fill_pattern = 0u;
+
+        for (i = 0; i < sizeof(*fill_pattern); i++)
+            *fill_pattern |= (uint32_t)(desc->FillValue.Bytes[i & byte_mask]) << (8 * i);
+
+        return true;
+    }
+}
+
+static void d3d12_command_list_fill_texel_buffer_compute(struct d3d12_command_list *list,
+        const D3D12_FILL_BUFFER_DESC *desc)
+{
+    struct d3d12_resource *dst_resource = impl_from_ID3D12Resource(desc->pBuffer);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    uint32_t max_workgroup_count, workgroup_count;
+    uint32_t max_element_count, element_count;
+    struct vkd3d_clear_uav_pipeline pipeline;
+    struct vkd3d_buffer_view_desc view_desc;
+    VkDeviceSize view_offset, view_size;
+    const struct vkd3d_format *format;
+    struct vkd3d_clear_uav_args args;
+    VkWriteDescriptorSet write_set;
+    bool use_heap, rebind_pipeline;
+    VkExtent3D workgroup_size;
+    uint32_t descriptor_index;
+    struct vkd3d_view *view;
+    unsigned int i, j;
+
+    /* This reuses ClearUAV shaders and their layout */
+    workgroup_size = vkd3d_meta_get_clear_buffer_uav_workgroup_size();
+
+    max_workgroup_count = list->device->device_info.properties2.properties.limits.maxComputeWorkGroupCount[0];
+    workgroup_count = vkd3d_compute_workgroup_count(desc->RepeatCount, workgroup_size.width);
+
+    /* The API doesn't enforce a size limit on typed clears, we might need to create multiple views */
+    max_element_count = list->device->device_info.properties2.properties.limits.maxTexelBufferElements;
+
+    format = vkd3d_get_format(list->device, desc->Format, false);
+
+    rebind_pipeline = true;
+    use_heap = d3d12_device_use_descriptor_heap(list->device);
+
+    for (i = 0; i < desc->RepeatCount; i += max_element_count)
+    {
+        element_count = min(max_element_count, desc->RepeatCount - i);
+
+        view_offset = (VkDeviceSize)format->byte_count * i + desc->Offset;
+        view_size = (VkDeviceSize)format->byte_count * element_count;
+        view = NULL;
+
+        if (use_heap)
+        {
+            descriptor_index = d3d12_command_list_allocate_meta_buffer_view(list,
+                    dst_resource->res.va + view_offset, view_size,
+                    format->vk_format, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
+            use_heap = descriptor_index != UINT32_MAX;
+
+            if (!use_heap)
+                rebind_pipeline = true;
+        }
+
+        if (rebind_pipeline)
+        {
+            pipeline = vkd3d_meta_get_fill_typed_buffer_pipeline(&list->device->meta_ops, format->type, use_heap);
+
+            VK_CALL(vkCmdBindPipeline(list->cmd.vk_command_buffer,
+                    VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.vk_pipeline));
+
+            rebind_pipeline = false;
+        }
+
+        if (use_heap)
+        {
+            d3d12_command_list_meta_push_descriptor_index(list, list->cmd.vk_command_buffer, 0, descriptor_index);
+        }
+        else
+        {
+            memset(&view_desc, 0, sizeof(view_desc));
+            view_desc.buffer = dst_resource->res.vk_buffer;
+            view_desc.offset = dst_resource->mem.offset + view_offset;
+            view_desc.format = format;
+            view_desc.size = view_size;
+            view_desc.usage = VK_BUFFER_USAGE_2_STORAGE_TEXEL_BUFFER_BIT;
+
+            if (!vkd3d_create_buffer_view(list->device, &view_desc, &view))
+                return;
+
+            if (!d3d12_command_allocator_add_view(list->allocator, view))
+                goto cleanup;
+
+            memset(&write_set, 0, sizeof(write_set));
+            write_set.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write_set.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+            write_set.dstBinding = 0u;
+            write_set.descriptorCount = 1u;
+            write_set.pTexelBufferView = &view->vk_buffer_view;
+
+            VK_CALL(vkCmdPushDescriptorSetKHR(list->cmd.vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    pipeline.vk_pipeline_layout, 0u, 1u, &write_set));
+        }
+
+        memset(&args, 0, sizeof(args));
+        memcpy(args.clear_color.uint32, desc->FillValue.Uints, sizeof(args.clear_color.uint32));
+
+        if (format->type == VKD3D_FORMAT_TYPE_UINT || format->type == VKD3D_FORMAT_TYPE_SINT)
+            vkd3d_mask_int_clear_color(&args.clear_color, format);
+
+        for (j = 0; j < workgroup_count; j += max_workgroup_count)
+        {
+            args.offset.x = j * workgroup_size.width;
+            args.extent.width = desc->RepeatCount - args.offset.x;
+
+            d3d12_command_list_meta_push_data(list, list->cmd.vk_command_buffer,
+                    pipeline.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                    sizeof(args), &args);
+
+            VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer,
+                    min(max_workgroup_count, workgroup_count - j), 1u, 1u));
+        }
+
+cleanup:
+        if (view)
+            vkd3d_view_decref(view, list->device);
+    }
+}
+
+static void d3d12_command_list_fill_raw_buffer_compute(struct d3d12_command_list *list,
+        const D3D12_FILL_BUFFER_DESC *desc)
+{
+    struct d3d12_resource *dst_resource = impl_from_ID3D12Resource(desc->pBuffer);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    uint32_t max_workgroup_count, workgroup_count;
+    struct vkd3d_clear_uav_pipeline pipeline;
+    struct vkd3d_fill_buffer_args args;
+    VkExtent3D workgroup_size;
+    unsigned int i;
+
+    workgroup_size = vkd3d_meta_get_clear_buffer_uav_workgroup_size();
+
+    max_workgroup_count = list->device->device_info.properties2.properties.limits.maxComputeWorkGroupCount[0];
+    workgroup_count = vkd3d_compute_workgroup_count(desc->RepeatCount, workgroup_size.width);
+
+    pipeline = vkd3d_meta_get_fill_raw_buffer_pipeline(&list->device->meta_ops, desc->RawPatternSizeInBytes);
+
+    VK_CALL(vkCmdBindPipeline(list->cmd.vk_command_buffer,
+            VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.vk_pipeline));
+
+    memset(&args, 0, sizeof(args));
+    memcpy(args.clear_value, desc->FillValue.Bytes, sizeof(args.clear_value));
+    args.dst_va = dst_resource->res.va + desc->Offset;
+    args.count = desc->RepeatCount;
+
+    for (i = 0; i < workgroup_count; i += max_workgroup_count)
+    {
+        uint32_t base_index = i * workgroup_size.width;
+
+        d3d12_command_list_meta_push_data(list, list->cmd.vk_command_buffer,
+                pipeline.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                sizeof(args), &args);
+
+        VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer,
+                min(max_workgroup_count, workgroup_count - i), 1u, 1u));
+
+        args.dst_va += (VkDeviceSize)base_index * desc->RawPatternSizeInBytes;
+        args.count -= base_index;
+    }
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_FillBuffers(d3d12_command_list_iface *iface,
         UINT num_descs, const D3D12_FILL_BUFFER_DESC *descs)
 {
-    FIXME("iface %p, num_descs %u, descs %p stub!\n", iface, num_descs, descs);
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    struct d3d12_resource *dst_resource;
+    VkDeviceSize fill_size, fill_offset;
+    VkMemoryBarrier2 memory_barrier;
+    bool needs_barrier = false;
+    VkDependencyInfo dep_info;
+    uint32_t fill_pattern;
+    unsigned int i;
+
+    TRACE("iface %p, num_descs %u, descs %p.\n", iface, num_descs, descs);
+
+    d3d12_command_list_check_render_pass_validation(list, "FillBuffers called within a render pass.\n", true);
+    d3d12_command_list_flush_dgc_batch(list);
+    d3d12_command_list_begin_transfer(list);
+
+    d3d12_command_list_end_current_render_pass(list, true);
+    d3d12_command_list_end_transfer_batch(list, false);
+
+    /* TODO evaluate how to avoid the barrier round-trip once this actually sees
+     * some actual use in the wild.
+     * Unconditionally including compute here is fine since FillBuffers is not
+     * allowed on copy queues. */
+    memset(&memory_barrier, 0, sizeof(memory_barrier));
+    memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    memory_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    memory_barrier.srcAccessMask = VK_ACCESS_2_NONE;
+    memory_barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT |
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    memory_barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT |
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+
+    memset(&dep_info, 0, sizeof(dep_info));
+    dep_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep_info.memoryBarrierCount = 1u;
+    dep_info.pMemoryBarriers = &memory_barrier;
+
+    for (i = 0; i < num_descs; i++)
+    {
+        dst_resource = impl_from_ID3D12Resource(descs[i].pBuffer);
+        d3d12_command_list_track_resource_usage(list, dst_resource, true);
+
+        if (!d3d12_command_list_fill_buffer_validate_desc(list, &descs[i]))
+            continue;
+
+        if (d3d12_command_list_fill_buffer_use_update(list, &descs[i], &fill_size))
+        {
+            /* UpdateBuffer can trivially handle a single payload >4 bytes.
+             * This happens in COPY stage anyway, no extra sync needed. */
+            VK_CALL(vkCmdUpdateBuffer(list->cmd.vk_command_buffer,
+                    dst_resource->res.vk_buffer,
+                    dst_resource->mem.offset + descs[i].Offset,
+                    fill_size, descs[i].FillValue.Bytes));
+        }
+        else
+        {
+            if (!needs_barrier)
+            {
+                needs_barrier = true;
+                VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
+            }
+
+            if (d3d12_command_list_fill_buffer_use_clear(list, &descs[i], &fill_size, &fill_pattern))
+            {
+                for (fill_offset = 0; fill_offset < fill_size; fill_offset += VKD3D_MAX_FILL_BUFFER_SIZE)
+                {
+                    VK_CALL(vkCmdFillBuffer(list->cmd.vk_command_buffer,
+                            dst_resource->res.vk_buffer,
+                            dst_resource->mem.offset + descs[i].Offset + fill_offset,
+                            min(fill_size - fill_offset, VKD3D_MAX_FILL_BUFFER_SIZE),
+                            fill_pattern));
+                }
+            }
+            else
+            {
+                d3d12_command_list_invalidate_current_pipeline(list, true);
+                d3d12_command_list_update_global_descriptor_buffer_meta(list);
+
+                if (descs[i].Format)
+                    d3d12_command_list_fill_texel_buffer_compute(list, &descs[i]);
+                else
+                    d3d12_command_list_fill_raw_buffer_compute(list, &descs[i]);
+            }
+        }
+    }
+
+    if (needs_barrier)
+    {
+        memory_barrier.srcStageMask = memory_barrier.dstStageMask;
+        memory_barrier.srcAccessMask = memory_barrier.dstAccessMask;
+        memory_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        memory_barrier.dstAccessMask = VK_ACCESS_2_NONE;
+
+        VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
+    }
 }
 
 #define VKD3D_DECLARE_D3D12_GRAPHICS_COMMAND_LIST_VARIANT(name, set_table_variant) \
