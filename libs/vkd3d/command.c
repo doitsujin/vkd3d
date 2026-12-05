@@ -11273,10 +11273,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command
     VKD3D_BREADCRUMB_COMMAND(COPY);
 }
 
-static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list_iface *iface,
-        ID3D12Resource *dst, ID3D12Resource *src)
+static void d3d12_command_list_copy_resource_impl(struct d3d12_command_list *list,
+        ID3D12Resource *dst, ID3D12Resource *src, bool sync_hazards)
 {
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct d3d12_resource *dst_resource, *src_resource;
     struct d3d12_command_list_barrier_batch barriers;
     const struct vkd3d_vk_device_procs *vk_procs;
@@ -11288,8 +11287,6 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
     unsigned int level_count;
     unsigned int plane_count;
     unsigned int i, j;
-
-    TRACE("iface %p, dst_resource %p, src_resource %p.\n", iface, dst, src);
 
     d3d12_command_list_check_render_pass_validation(list, "CopyResource called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
@@ -11346,8 +11343,12 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
         VKD3D_BREADCRUMB_RESOURCE(dst_resource);
         VKD3D_BREADCRUMB_BUFFER_COPY(&vk_buffer_copy);
 
-        d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, vk_buffer_copy.dstOffset, vk_buffer_copy.size,
-                !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+        if (sync_hazards)
+        {
+            d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, vk_buffer_copy.dstOffset, vk_buffer_copy.size,
+                    !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+        }
+
         VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
     }
     else
@@ -11407,7 +11408,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
                 /* CopyResource() always copies all subresources, so we can safely discard the dst_resource contents. */
                 d3d12_command_list_barrier_batch_init(&barriers);
 
-                if (i == 0 && j == 0)
+                if (sync_hazards && i == 0 && j == 0)
                 {
                     VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
                     VkOffset3D offset = { 0 };
@@ -11441,17 +11442,28 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
             }
         }
 
-        if (!has_barriers)
+        if (sync_hazards && !has_barriers)
         {
             /* Remember that there is a potential WAW hazard. */
             VkOffset3D offset = { 0 };
             VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
+
             d3d12_command_list_register_pending_transfer_image_write(
                     list, dst_resource->res.vk_image, UINT32_MAX, offset, extent, VK_PIPELINE_STAGE_2_COPY_BIT);
         }
     }
 
     VKD3D_BREADCRUMB_COMMAND(COPY);
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list_iface *iface,
+        ID3D12Resource *dst, ID3D12Resource *src)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+
+    TRACE("iface %p, dst_resource %p, src_resource %p.\n", iface, dst, src);
+
+    d3d12_command_list_copy_resource_impl(list, dst, src, true);
 }
 
 static void d3d12_command_list_end_transfer_batch_if_trivial(struct d3d12_command_list *list)
@@ -23384,8 +23396,14 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegions(d3d12_comman
 static void STDMETHODCALLTYPE d3d12_command_list_CopyResources(d3d12_command_list_iface *iface,
         UINT num_resources, ID3D12Resource *const *dest_resources, ID3D12Resource *const *src_resources)
 {
-    FIXME("iface %p, num_resources %u, dest_resources %p, src_resources %p stub!\n",
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    unsigned int i;
+
+    TRACE("iface %p, num_resources %u, dest_resources %p, src_resources %p.\n",
             iface, num_resources, dest_resources, src_resources);
+
+    for (i = 0; i < num_resources; i++)
+        d3d12_command_list_copy_resource_impl(list, dest_resources[i], src_resources[i], false);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_CopyTilesAsync(d3d12_command_list_iface *iface,
