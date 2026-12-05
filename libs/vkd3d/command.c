@@ -9867,9 +9867,9 @@ static bool d3d12_command_list_check_ds_color_copy_compatibility(struct d3d12_co
 
 static void d3d12_command_list_copy_image_barrier_flags(struct d3d12_command_list *list,
         struct d3d12_image_copy_barrier *barrier,
-        const struct d3d12_resource *dst_resource, const struct vkd3d_format *dst_format,
-        const struct d3d12_resource *src_resource, const struct vkd3d_format *src_format,
-        const VkImageCopy2 *region, bool overlapping_subresource)
+        const struct d3d12_resource *dst_resource, const VkImageSubresourceLayers *dst_subresources, const struct vkd3d_format *dst_format,
+        const struct d3d12_resource *src_resource, const VkImageSubresourceLayers *src_subresources, const struct vkd3d_format *src_format,
+        bool overlapping_subresource)
 {
     /* Individual aspects of planar images are treated as-if they were using a view-compatible
      * format, so we can copy between planes and color images as long as the formats are of the
@@ -9913,13 +9913,13 @@ static void d3d12_command_list_copy_image_barrier_flags(struct d3d12_command_lis
             {
                 barrier->dst.layout = VK_IMAGE_LAYOUT_GENERAL;
             }
-            else if (region->dstSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT)
+            else if (dst_subresources->aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT)
             {
                 barrier->dst.layout = dst_resource->common_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ?
                         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                         : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
             }
-            else if (region->dstSubresource.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
+            else if (dst_subresources->aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
             {
                 barrier->dst.layout = dst_resource->common_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ?
                         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -9942,10 +9942,9 @@ static void d3d12_command_list_copy_image_barrier_flags(struct d3d12_command_lis
 
 static void d3d12_command_list_copy_image_transition_images(struct d3d12_command_list *list,
         struct d3d12_command_list_barrier_batch *batch,
-        struct d3d12_resource *dst_resource, const struct vkd3d_format *dst_format,
-        struct d3d12_resource *src_resource, const struct vkd3d_format *src_format,
-        const VkImageCopy2 *region, bool writes_full_subresource, bool overlapping_subresource,
-        VkPipelineStageFlags2 vk_availability_stages)
+        struct d3d12_resource *dst_resource, const VkImageSubresourceLayers *dst_subresources, const struct vkd3d_format *dst_format,
+        struct d3d12_resource *src_resource, const VkImageSubresourceLayers *src_subresources,const struct vkd3d_format *src_format,
+        bool writes_full_subresource, bool overlapping_subresource, VkPipelineStageFlags2 vk_availability_stages)
 {
     struct d3d12_image_copy_barrier barrier;
     VkAccessFlags2 dst_copy_pass_access;
@@ -9954,9 +9953,9 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
     unified = d3d12_device_supports_unified_layouts(list->device);
 
     d3d12_command_list_copy_image_barrier_flags(list, &barrier,
-        dst_resource, dst_format,
-        src_resource, src_format,
-        region, overlapping_subresource);
+        dst_resource, dst_subresources, dst_format,
+        src_resource, src_subresources, src_format,
+        overlapping_subresource);
 
     dst_copy_pass_access = barrier.dst.access;
     if (overlapping_subresource)
@@ -9981,10 +9980,8 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
             old_layout = dst_resource->common_layout;
 
         d3d12_command_list_transition_image_layout(list, batch, dst_resource,
-                &region->dstSubresource,
-                vk_availability_stages, VK_ACCESS_2_NONE,
-                old_layout,
-                barrier.dst.stages, dst_copy_pass_access, barrier.dst.layout);
+                dst_subresources, vk_availability_stages, VK_ACCESS_2_NONE,
+                old_layout, barrier.dst.stages, dst_copy_pass_access, barrier.dst.layout);
     }
 
     /* Source textures never have to be transitioned with unified layouts,
@@ -10001,7 +9998,7 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
             old_layout = src_resource->common_layout;
 
         d3d12_command_list_transition_image_layout(list, batch, src_resource,
-            &region->srcSubresource, vk_availability_stages,
+            src_subresources, vk_availability_stages,
             VK_ACCESS_2_NONE, old_layout,
             barrier.src.stages, barrier.src.access, barrier.src.layout);
     }
@@ -10034,9 +10031,9 @@ static void d3d12_command_list_copy_image(struct d3d12_command_list *list,
 
     unified = d3d12_device_supports_unified_layouts(list->device);
     d3d12_command_list_copy_image_barrier_flags(list, &barrier,
-        dst_resource, dst_format,
-        src_resource, src_format,
-        region, overlapping_subresource);
+        dst_resource, &region->dstSubresource, dst_format,
+        src_resource, &region->srcSubresource, src_format,
+        overlapping_subresource);
 
     VKD3D_BREADCRUMB_TAG("Image -> Image");
     VKD3D_BREADCRUMB_RESOURCE(src_resource);
@@ -10801,9 +10798,11 @@ static void d3d12_command_list_before_copy_texture_region(struct d3d12_command_l
 
         if (!unified || info->writes_full_subresource || info->dst_format->vk_aspect_mask != info->src_format->vk_aspect_mask)
         {
-            d3d12_command_list_copy_image_transition_images(list, batch, dst_resource, info->dst_format,
-                    src_resource, info->src_format, &info->copy.image, info->writes_full_subresource,
-                    info->overlapping_subresource, VK_PIPELINE_STAGE_2_COPY_BIT);
+            d3d12_command_list_copy_image_transition_images(list, batch,
+                    dst_resource, &info->copy.image.dstSubresource, info->dst_format,
+                    src_resource, &info->copy.image.srcSubresource, info->src_format,
+                    info->writes_full_subresource, info->overlapping_subresource,
+                    VK_PIPELINE_STAGE_2_COPY_BIT);
         }
     }
 }
@@ -11423,9 +11422,10 @@ static void d3d12_command_list_copy_resource_impl(struct d3d12_command_list *lis
                     }
                 }
 
-                d3d12_command_list_copy_image_transition_images(list, &barriers, dst_resource, dst_resource->format,
-                        src_resource, src_resource->format, &vk_image_copy, writes_full_subresource, false,
-                        VK_PIPELINE_STAGE_2_COPY_BIT);
+                d3d12_command_list_copy_image_transition_images(list, &barriers,
+                        dst_resource, &vk_image_copy.dstSubresource, dst_resource->format,
+                        src_resource, &vk_image_copy.srcSubresource, src_resource->format,
+                        writes_full_subresource, false, VK_PIPELINE_STAGE_2_COPY_BIT);
                 d3d12_command_list_barrier_batch_end(list, &barriers);
                 d3d12_command_list_barrier_batch_init(&barriers);
                 d3d12_command_list_copy_image(list, &barriers, dst_resource, dst_resource->format,
@@ -20308,8 +20308,8 @@ static void d3d12_command_list_resolve_subresource_region_impl(struct d3d12_comm
         }
 
         d3d12_command_list_copy_image_transition_images(list, &barriers,
-            dst_resource, dst_resource->format, src_resource,
-            src_resource->format, &image_copy, false,
+            dst_resource, &dst_subresource, dst_resource->format,
+            src_resource, &src_subresource, src_resource->format, false,
             overlapping_subresource, VK_PIPELINE_STAGE_2_RESOLVE_BIT);
         d3d12_command_list_barrier_batch_end(list, &barriers);
         d3d12_command_list_barrier_batch_init(&barriers);
