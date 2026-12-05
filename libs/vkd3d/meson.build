@@ -19,6 +19,11 @@ vkd3d_shaders =[
   'shaders/cs_resolve_predicate.comp',
   'shaders/cs_resolve_query.comp',
 
+  'shaders/cs_fill_buffer_raw_1b.comp',
+  'shaders/cs_fill_buffer_raw_2b.comp',
+  'shaders/cs_fill_buffer_raw_4b.comp',
+  'shaders/cs_fill_buffer_sint.comp',
+
   'shaders/cs_copy_buffer_to_emulated_d24.comp',
   'shaders/cs_copy_emulated_d24_to_buffer.comp',
 

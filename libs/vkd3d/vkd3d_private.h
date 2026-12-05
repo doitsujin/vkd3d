@@ -4746,6 +4746,13 @@ struct vkd3d_clear_uav_args
     VkExtent2D extent;
 };
 
+struct vkd3d_fill_buffer_args
+{
+    uint8_t clear_value[16];
+    VkDeviceAddress dst_va;
+    uint32_t count;
+};
+
 struct vkd3d_clear_uav_pipelines
 {
     VkPipeline buffer;
@@ -4769,6 +4776,14 @@ struct vkd3d_clear_uav_ops
 
     struct vkd3d_clear_uav_pipelines clear_float;
     struct vkd3d_clear_uav_pipelines clear_uint;
+
+    VkPipeline fill_buffer_sint;
+};
+
+struct vkd3d_fill_buffer_ops
+{
+    VkPipelineLayout vk_pipeline_layout;
+    VkPipeline vk_pipelines[16];
 };
 
 struct vkd3d_clear_uav_pipeline
@@ -5245,6 +5260,7 @@ struct vkd3d_meta_ops
     struct vkd3d_meta_ops_common common;
     struct vkd3d_clear_uav_ops clear_uav_heap;
     struct vkd3d_clear_uav_ops clear_uav_legacy;
+    struct vkd3d_fill_buffer_ops fill_buffer;
     struct vkd3d_copy_image_ops copy_image_heap;
     struct vkd3d_copy_image_ops copy_image_legacy;
     struct vkd3d_copy_buffer_image_ops copy_buffer_image_heap;
@@ -5269,6 +5285,10 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_buffer_uav_pipeline(struct 
         bool as_uint, bool raw, bool heap);
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct vkd3d_meta_ops *meta_ops,
         VkImageViewType image_view_type, bool as_uint, bool heap);
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_typed_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
+        enum vkd3d_format_type format_type, bool heap);
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_raw_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
+        uint32_t pattern_size);
 VkExtent3D vkd3d_meta_get_clear_image_uav_workgroup_size(VkImageViewType view_type);
 
 static inline VkExtent3D vkd3d_meta_get_clear_buffer_uav_workgroup_size()
