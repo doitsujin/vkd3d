@@ -11273,11 +11273,12 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command
 }
 
 static void d3d12_command_list_copy_resource_impl(struct d3d12_command_list *list,
-        ID3D12Resource *dst, ID3D12Resource *src, bool sync_hazards)
+        uint32_t count, ID3D12Resource *const *dst, ID3D12Resource *const *src, bool sync_hazards)
 {
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkImageSubresourceLayers dst_subresources, src_subresources;
     struct d3d12_resource *dst_resource, *src_resource;
     struct d3d12_command_list_barrier_batch barriers;
-    const struct vkd3d_vk_device_procs *vk_procs;
     VkBufferCopy2 vk_buffer_copy;
     unsigned int subresource_idx;
     VkCopyBufferInfo2 copy_info;
@@ -11285,175 +11286,220 @@ static void d3d12_command_list_copy_resource_impl(struct d3d12_command_list *lis
     unsigned int layer_count;
     unsigned int level_count;
     unsigned int plane_count;
-    unsigned int i, j;
+    unsigned int i, j, k;
 
     d3d12_command_list_check_render_pass_validation(list, "CopyResource called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
-
-    vk_procs = &list->device->vk_procs;
-
-    dst_resource = impl_from_ID3D12Resource(dst);
-    src_resource = impl_from_ID3D12Resource(src);
-
-    if (list->type == D3D12_COMMAND_LIST_TYPE_COPY)
-    {
-        if (!(dst_resource->flags & VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE) ||
-            !(src_resource->flags & VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE))
-        {
-            d3d12_command_list_copy_queue_fallback(list);
-            FIXME_ONCE("Falling back to compute queue in COPY.\n");
-        }
-
-        /* Can skip complicated checks here:
-         * - CopyResource only copies full subresources, so transfer granularity is irrelevant.
-         * - DS <-> COLOR is not allowed since they're not in the same format group.
-         * - Same aspect image copies are not subject to maint10 properties. */
-    }
-
-    d3d12_command_list_track_resource_usage(list, dst_resource, !d3d12_resource_may_alias_other_resources(dst_resource));
-    d3d12_command_list_track_resource_usage(list, src_resource, true);
 
     d3d12_command_list_end_current_render_pass(list, false);
     d3d12_command_list_end_transfer_batch(list, false);
     d3d12_command_list_begin_transfer(list);
 
-    list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW;
+    list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW * count;
 
-    if (d3d12_resource_is_buffer(dst_resource))
+    if (list->type == D3D12_COMMAND_LIST_TYPE_COPY)
     {
-        assert(d3d12_resource_is_buffer(src_resource));
-        assert(src_resource->desc.Width == dst_resource->desc.Width);
-
-        vk_buffer_copy.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
-        vk_buffer_copy.pNext = NULL;
-        vk_buffer_copy.srcOffset = src_resource->mem.offset;
-        vk_buffer_copy.dstOffset = dst_resource->mem.offset;
-        vk_buffer_copy.size = dst_resource->desc.Width;
-
-        copy_info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
-        copy_info.pNext = NULL;
-        copy_info.srcBuffer = src_resource->res.vk_buffer;
-        copy_info.dstBuffer = dst_resource->res.vk_buffer;
-        copy_info.regionCount = 1;
-        copy_info.pRegions = &vk_buffer_copy;
-
-        VKD3D_BREADCRUMB_TAG("Buffer -> Buffer");
-        VKD3D_BREADCRUMB_RESOURCE(src_resource);
-        VKD3D_BREADCRUMB_RESOURCE(dst_resource);
-        VKD3D_BREADCRUMB_BUFFER_COPY(&vk_buffer_copy);
-
-        if (sync_hazards)
+        /* Can skip complicated checks here:
+         * - CopyResource only copies full subresources, so transfer granularity is irrelevant.
+         * - DS <-> COLOR is not allowed since they're not in the same format group.
+         * - Same aspect image copies are not subject to maint10 properties. */
+        for (k = 0; k < count; k++)
         {
-            d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, vk_buffer_copy.dstOffset, vk_buffer_copy.size,
-                    !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
-        }
+            dst_resource = impl_from_ID3D12Resource(dst[k]);
+            src_resource = impl_from_ID3D12Resource(src[k]);
 
-        VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
-    }
-    else
-    {
-        bool has_barriers = false;
-        layer_count = d3d12_resource_desc_get_layer_count(&dst_resource->desc);
-        level_count = d3d12_resource_desc_get_active_level_count(&dst_resource->desc);
-        plane_count = 1;
-
-        if (dst_resource->format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT)
-            plane_count = dst_resource->format->plane_count;
-
-        /* Don't trigger false positive for depth-stencil <-> color copies. */
-        if (dst_resource->format->byte_count * dst_resource->format->block_byte_count !=
-            src_resource->format->byte_count * src_resource->format->block_byte_count &&
-            dst_resource->format->vk_aspect_mask == src_resource->format->vk_aspect_mask)
-        {
-            FIXME_ONCE("Invalid formats for resource copy. src format #%x, dst format #%x\n",
-                    src_resource->format->dxgi_format, dst_resource->format->dxgi_format);
-            return;
-        }
-
-        assert(d3d12_resource_is_texture(dst_resource));
-        assert(d3d12_resource_is_texture(src_resource));
-        assert(level_count == d3d12_resource_desc_get_active_level_count(&src_resource->desc));
-        assert(layer_count == d3d12_resource_desc_get_layer_count(&src_resource->desc));
-
-        for (j = 0; j < plane_count; j++)
-        {
-            for (i = 0; i < level_count; ++i)
+            if (!(dst_resource->flags & VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE) ||
+                !(src_resource->flags & VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE))
             {
-                bool writes_full_subresource;
-                subresource_idx = i + j * d3d12_resource_desc_get_sub_resource_count_per_plane(&dst_resource->desc);
+                d3d12_command_list_copy_queue_fallback(list);
+                FIXME_ONCE("Falling back to compute queue in COPY.\n");
+                break;
+            }
+        }
+    }
 
-                if (!vk_image_copy_from_d3d12(&vk_image_copy, subresource_idx, subresource_idx,
-                        &src_resource->desc, &dst_resource->desc, src_resource->format, dst_resource->format, NULL, 0, 0, 0))
+    /* Batch init image transitions and handle WaW hazards if necessary */
+    d3d12_command_list_barrier_batch_init(&barriers);
+
+    for (k = 0; k < count; k++)
+    {
+        dst_resource = impl_from_ID3D12Resource(dst[k]);
+        src_resource = impl_from_ID3D12Resource(src[k]);
+
+        d3d12_command_list_track_resource_usage(list, dst_resource, !d3d12_resource_may_alias_other_resources(dst_resource));
+        d3d12_command_list_track_resource_usage(list, src_resource, true);
+
+        if (d3d12_resource_is_buffer(dst_resource))
+        {
+            assert(d3d12_resource_is_buffer(src_resource));
+
+            if (sync_hazards)
+            {
+                d3d12_command_list_mark_copy_buffer_write(list, dst_resource->res.vk_buffer,
+                        dst_resource->mem.offset, dst_resource->desc.Width,
+                        !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+            }
+        }
+        else
+        {
+            bool discard = d3d12_resource_may_alias_other_resources(dst_resource);
+
+            assert(d3d12_resource_is_texture(dst_resource));
+            assert(d3d12_resource_is_texture(src_resource));
+
+            if (sync_hazards)
+            {
+                VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
+                VkOffset3D offset = { 0 };
+
+                assert(count == 1u);
+
+                d3d12_command_list_check_and_resolve_pending_transfer_image_write(list, &barriers,
+                        dst_resource->res.vk_image, UINT32_MAX, offset, extent);
+
+                /* See rationale in d3d12_command_list_before_copy_texture_region. */
+                if (list->transfer_batch.read_after_write_hazard_stages)
                 {
-                    WARN("Degenerate copy for level %u, skipping.\n", i);
-                    continue;
-                }
-
-                /* Copying sampler feedback is only allowed in CopyResource. */
-                if (d3d12_resource_desc_is_sampler_feedback(&src_resource->desc))
-                    vk_image_copy.extent = d3d12_resource_desc_get_padded_feedback_extent(&src_resource->desc);
-
-                vk_image_copy.dstSubresource.layerCount = layer_count;
-                vk_image_copy.srcSubresource.layerCount = layer_count;
-
-                if (plane_count == 1)
-                {
-                    vk_image_copy.dstSubresource.aspectMask = dst_resource->format->vk_aspect_mask;
-                    vk_image_copy.srcSubresource.aspectMask = src_resource->format->vk_aspect_mask;
-                }
-
-                writes_full_subresource = d3d12_resource_may_alias_other_resources(dst_resource);
-
-                /* CopyResource() always copies all subresources, so we can safely discard the dst_resource contents. */
-                d3d12_command_list_barrier_batch_init(&barriers);
-
-                if (sync_hazards && i == 0 && j == 0)
-                {
-                    VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
-                    VkOffset3D offset = { 0 };
                     d3d12_command_list_check_and_resolve_pending_transfer_image_write(list, &barriers,
-                            dst_resource->res.vk_image, UINT32_MAX, offset, extent);
-
-                    /* See rationale in d3d12_command_list_before_copy_texture_region. */
-                    if (list->transfer_batch.read_after_write_hazard_stages)
-                    {
-                        d3d12_command_list_check_and_resolve_pending_transfer_image_write(list, &barriers,
-                                src_resource->res.vk_image, UINT32_MAX, offset, extent);
-                    }
+                            src_resource->res.vk_image, UINT32_MAX, offset, extent);
                 }
+            }
+
+            level_count = d3d12_resource_desc_get_active_level_count(&dst_resource->desc);
+
+            memset(&dst_subresources, 0, sizeof(dst_subresources));
+            dst_subresources.aspectMask = dst_resource->format->vk_aspect_mask;
+            dst_subresources.layerCount = VK_REMAINING_ARRAY_LAYERS;
+
+            memset(&src_subresources, 0, sizeof(src_subresources));
+            src_subresources.aspectMask = src_resource->format->vk_aspect_mask;
+            src_subresources.layerCount = VK_REMAINING_ARRAY_LAYERS;
+
+            for (i = 0; i < level_count; i++)
+            {
+                dst_subresources.mipLevel = i;
+                src_subresources.mipLevel = i;
 
                 d3d12_command_list_copy_image_transition_images(list, &barriers,
-                        dst_resource, &vk_image_copy.dstSubresource, dst_resource->format,
-                        src_resource, &vk_image_copy.srcSubresource, src_resource->format,
-                        writes_full_subresource, false, VK_PIPELINE_STAGE_2_COPY_BIT);
-                d3d12_command_list_barrier_batch_end(list, &barriers);
-                d3d12_command_list_barrier_batch_init(&barriers);
-                d3d12_command_list_copy_image(list, &barriers, dst_resource, dst_resource->format,
-                        src_resource, src_resource->format, &vk_image_copy, false,
-                        VK_PIPELINE_STAGE_2_COPY_BIT, 0);
+                        dst_resource, &dst_subresources, dst_resource->format,
+                        src_resource, &src_subresources, src_resource->format,
+                        discard, false, VK_PIPELINE_STAGE_2_COPY_BIT);
+            }
+        }
+    }
 
-                if (barriers.image_barrier_count || barriers.vk_memory_barrier.srcStageMask ||
-                        barriers.vk_memory_barrier.dstStageMask)
+    d3d12_command_list_barrier_batch_end(list, &barriers);
+    d3d12_command_list_barrier_batch_init(&barriers);
+
+    for (k = 0; k < count; k++)
+    {
+        dst_resource = impl_from_ID3D12Resource(dst[k]);
+        src_resource = impl_from_ID3D12Resource(src[k]);
+
+        if (d3d12_resource_is_buffer(dst_resource))
+        {
+            assert(src_resource->desc.Width == dst_resource->desc.Width);
+
+            vk_buffer_copy.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
+            vk_buffer_copy.pNext = NULL;
+            vk_buffer_copy.srcOffset = src_resource->mem.offset;
+            vk_buffer_copy.dstOffset = dst_resource->mem.offset;
+            vk_buffer_copy.size = dst_resource->desc.Width;
+
+            copy_info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
+            copy_info.pNext = NULL;
+            copy_info.srcBuffer = src_resource->res.vk_buffer;
+            copy_info.dstBuffer = dst_resource->res.vk_buffer;
+            copy_info.regionCount = 1;
+            copy_info.pRegions = &vk_buffer_copy;
+
+            VKD3D_BREADCRUMB_TAG("Buffer -> Buffer");
+            VKD3D_BREADCRUMB_RESOURCE(src_resource);
+            VKD3D_BREADCRUMB_RESOURCE(dst_resource);
+            VKD3D_BREADCRUMB_BUFFER_COPY(&vk_buffer_copy);
+
+            VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
+        }
+        else
+        {
+            layer_count = d3d12_resource_desc_get_layer_count(&dst_resource->desc);
+            level_count = d3d12_resource_desc_get_active_level_count(&dst_resource->desc);
+            plane_count = 1;
+
+            if (dst_resource->format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT)
+                plane_count = dst_resource->format->plane_count;
+
+            /* Don't trigger false positive for depth-stencil <-> color copies. */
+            if (dst_resource->format->byte_count * dst_resource->format->block_byte_count !=
+                src_resource->format->byte_count * src_resource->format->block_byte_count &&
+                dst_resource->format->vk_aspect_mask == src_resource->format->vk_aspect_mask)
+            {
+                FIXME_ONCE("Invalid formats for resource copy. src format #%x, dst format #%x\n",
+                        src_resource->format->dxgi_format, dst_resource->format->dxgi_format);
+                continue;
+            }
+
+            assert(level_count == d3d12_resource_desc_get_active_level_count(&src_resource->desc));
+            assert(layer_count == d3d12_resource_desc_get_layer_count(&src_resource->desc));
+
+            for (j = 0; j < plane_count; j++)
+            {
+                for (i = 0; i < level_count; ++i)
                 {
-                    has_barriers = true;
-                }
+                    subresource_idx = i + j * d3d12_resource_desc_get_sub_resource_count_per_plane(&dst_resource->desc);
 
-                d3d12_command_list_barrier_batch_end(list, &barriers);
+                    if (!vk_image_copy_from_d3d12(&vk_image_copy, subresource_idx, subresource_idx,
+                            &src_resource->desc, &dst_resource->desc, src_resource->format, dst_resource->format, NULL, 0, 0, 0))
+                    {
+                        WARN("Degenerate copy for level %u, skipping.\n", i);
+                        continue;
+                    }
+
+                    /* Copying sampler feedback is only allowed in CopyResource. */
+                    if (d3d12_resource_desc_is_sampler_feedback(&src_resource->desc))
+                        vk_image_copy.extent = d3d12_resource_desc_get_padded_feedback_extent(&src_resource->desc);
+
+                    vk_image_copy.dstSubresource.layerCount = layer_count;
+                    vk_image_copy.srcSubresource.layerCount = layer_count;
+
+                    if (plane_count == 1)
+                    {
+                        vk_image_copy.dstSubresource.aspectMask = dst_resource->format->vk_aspect_mask;
+                        vk_image_copy.srcSubresource.aspectMask = src_resource->format->vk_aspect_mask;
+                    }
+
+                    d3d12_command_list_copy_image(list, &barriers, dst_resource, dst_resource->format,
+                            src_resource, src_resource->format, &vk_image_copy, false,
+                            VK_PIPELINE_STAGE_2_COPY_BIT, 0);
+                }
             }
         }
 
-        if (sync_hazards && !has_barriers)
-        {
-            /* Remember that there is a potential WAW hazard. */
-            VkOffset3D offset = { 0 };
-            VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
+        VKD3D_BREADCRUMB_COMMAND(COPY);
+    }
 
-            d3d12_command_list_register_pending_transfer_image_write(
-                    list, dst_resource->res.vk_image, UINT32_MAX, offset, extent, VK_PIPELINE_STAGE_2_COPY_BIT);
+    if (sync_hazards && !barriers.image_barrier_count &&
+            !barriers.vk_memory_barrier.srcStageMask &&
+            !barriers.vk_memory_barrier.dstStageMask)
+    {
+        /* Remember that there is a potential WAW hazard. */
+        VkOffset3D offset = { 0 };
+        VkExtent3D extent = { INT32_MAX, INT32_MAX, INT32_MAX };
+
+        for (k = 0; k < count; k++)
+        {
+            dst_resource = impl_from_ID3D12Resource(dst[k]);
+
+            if (d3d12_resource_is_texture(dst_resource))
+            {
+                d3d12_command_list_register_pending_transfer_image_write(list,
+                        dst_resource->res.vk_image, UINT32_MAX, offset, extent,
+                        VK_PIPELINE_STAGE_2_COPY_BIT);
+            }
         }
     }
 
-    VKD3D_BREADCRUMB_COMMAND(COPY);
+    d3d12_command_list_barrier_batch_end(list, &barriers);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list_iface *iface,
@@ -11463,7 +11509,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
 
     TRACE("iface %p, dst_resource %p, src_resource %p.\n", iface, dst, src);
 
-    d3d12_command_list_copy_resource_impl(list, dst, src, true);
+    d3d12_command_list_copy_resource_impl(list, 1u, &dst, &src, true);
 }
 
 static void d3d12_command_list_end_transfer_batch_if_trivial(struct d3d12_command_list *list)
@@ -23397,13 +23443,11 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResources(d3d12_command_lis
         UINT num_resources, ID3D12Resource *const *dest_resources, ID3D12Resource *const *src_resources)
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
-    unsigned int i;
 
     TRACE("iface %p, num_resources %u, dest_resources %p, src_resources %p.\n",
             iface, num_resources, dest_resources, src_resources);
 
-    for (i = 0; i < num_resources; i++)
-        d3d12_command_list_copy_resource_impl(list, dest_resources[i], src_resources[i], false);
+    d3d12_command_list_copy_resource_impl(list, num_resources, dest_resources, src_resources, false);
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_CopyTilesAsync(d3d12_command_list_iface *iface,
