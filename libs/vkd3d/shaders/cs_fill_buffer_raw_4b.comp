@@ -1,0 +1,38 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+
+layout(local_size_x = 128) in;
+
+layout(constant_id = 0) const uint c_bytes = 4u;
+const uint c_dwords = c_bytes / 4u;
+
+layout(buffer_reference, buffer_reference_align = 4, scalar)
+writeonly buffer dst_buf
+{
+    uint32_t dwords[];
+} dst;
+
+layout(push_constant, scalar)
+uniform u_info_t
+{
+    uvec4 clear_value;
+    dst_buf dst;
+    uint count;
+} u_info;
+
+void main()
+{
+    int thread_id = int(gl_GlobalInvocationID.x);
+
+    if (thread_id < u_info.count)
+    {
+        [[unroll]]
+        for (uint i = 0; i < c_dwords; i++)
+            u_info.dst.dwords[thread_id * c_dwords + i] = u_info.clear_value[i];
+    }
+}

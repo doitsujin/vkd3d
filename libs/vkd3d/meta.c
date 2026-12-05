@@ -439,6 +439,8 @@ static void vkd3d_clear_uav_ops_cleanup(struct vkd3d_clear_uav_ops *meta_clear_u
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_1d_array, NULL));
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_2d_array, NULL));
     }
+
+    VK_CALL(vkDestroyPipeline(device->vk_device, meta_clear_uav_ops->fill_buffer_sint, NULL));
 }
 
 static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_uav_ops,
@@ -508,6 +510,9 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
       { &meta_clear_uav_ops->clear_uint.image_3d,
         &meta_clear_uav_ops->vk_pipeline_layout_image,
         SPIRV_CODE(cs_clear_uav_image_3d_uint) },
+      { &meta_clear_uav_ops->fill_buffer_sint,
+        &meta_clear_uav_ops->vk_pipeline_layout_buffer,
+        SPIRV_CODE(cs_fill_buffer_sint) },
     };
 
     memset(meta_clear_uav_ops, 0, sizeof(*meta_clear_uav_ops));
@@ -614,6 +619,111 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct v
     return info;
 }
 
+static void vkd3d_fill_buffer_ops_cleanup(struct vkd3d_fill_buffer_ops *meta_fill_buffer_ops,
+        struct d3d12_device *device)
+{
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    unsigned int i;
+
+    VK_CALL(vkDestroyPipelineLayout(device->vk_device, meta_fill_buffer_ops->vk_pipeline_layout, NULL));
+
+    for (i = 0; i < ARRAY_SIZE(meta_fill_buffer_ops->vk_pipelines); i++)
+        VK_CALL(vkDestroyPipeline(device->vk_device, meta_fill_buffer_ops->vk_pipelines[i], NULL));
+}
+
+static HRESULT vkd3d_fill_buffer_ops_init(struct vkd3d_fill_buffer_ops *meta_fill_buffer_ops,
+        struct d3d12_device *device)
+{
+    VkPushConstantRange push_constant_range;
+    VkSpecializationMapEntry spec_map;
+    VkSpecializationInfo spec_info;
+    const uint32_t *code;
+    uint32_t byte_count;
+    size_t code_size;
+    unsigned int i;
+    VkResult vr;
+
+    memset(meta_fill_buffer_ops, 0, sizeof(*meta_fill_buffer_ops));
+
+    push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push_constant_range.offset = 0;
+    push_constant_range.size = sizeof(struct vkd3d_clear_uav_args);
+
+    vr = vkd3d_meta_create_pipeline_layout(device, 0, NULL,
+            &push_constant_range, &meta_fill_buffer_ops->vk_pipeline_layout);
+
+    if (vr != VK_SUCCESS)
+    {
+        ERR("Failed to create pipeline layout, vr %d.\n", vr);
+        goto fail;
+    }
+
+    spec_map.constantID = 0u;
+    spec_map.offset = 0u;
+    spec_map.size = sizeof(byte_count);
+
+    spec_info.mapEntryCount = 1u;
+    spec_info.pMapEntries = &spec_map;
+    spec_info.dataSize = sizeof(byte_count);
+    spec_info.pData = &byte_count;
+
+    for (i = 0u; i < ARRAY_SIZE(meta_fill_buffer_ops->vk_pipelines); i++)
+    {
+        byte_count = i + 1u;
+
+        code = (byte_count & 1u) ? cs_fill_buffer_raw_1b :
+                (byte_count & 2u) ? cs_fill_buffer_raw_2b : cs_fill_buffer_raw_4b;
+
+        code_size = (byte_count & 1u) ? sizeof(cs_fill_buffer_raw_1b) :
+                (byte_count & 2u) ? sizeof(cs_fill_buffer_raw_2b) : sizeof(cs_fill_buffer_raw_4b);
+
+        if ((vr = vkd3d_meta_create_compute_pipeline(device, code_size, code,
+                meta_fill_buffer_ops->vk_pipeline_layout, &spec_info, true, NULL,
+                &meta_fill_buffer_ops->vk_pipelines[i])) < 0)
+        {
+            ERR("Failed to create compute pipeline %u, vr %d.\n", i, vr);
+            goto fail;
+        }
+    }
+
+    return S_OK;
+
+fail:
+    vkd3d_fill_buffer_ops_cleanup(meta_fill_buffer_ops, device);
+    return hresult_from_vk_result(vr);
+}
+
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_typed_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
+        enum vkd3d_format_type format_type, bool heap)
+{
+    struct vkd3d_clear_uav_ops *meta_clear_uav_ops = heap ? &meta_ops->clear_uav_heap : &meta_ops->clear_uav_legacy;
+    struct vkd3d_clear_uav_pipeline info;
+
+    info.vk_set_layout = meta_clear_uav_ops->vk_set_layout_buffer;
+    info.vk_pipeline_layout = meta_clear_uav_ops->vk_pipeline_layout_buffer;
+
+    switch (format_type)
+    {
+        case VKD3D_FORMAT_TYPE_OTHER:
+            info.vk_pipeline = meta_clear_uav_ops->clear_float.buffer;
+            break;
+
+        case VKD3D_FORMAT_TYPE_UINT:
+            info.vk_pipeline = meta_clear_uav_ops->clear_uint.buffer;
+            break;
+
+        case VKD3D_FORMAT_TYPE_SINT:
+            info.vk_pipeline = meta_clear_uav_ops->fill_buffer_sint;
+            break;
+
+        default:
+            ERR("Unhandled format type %u.\n", format_type);
+            info.vk_pipeline = VK_NULL_HANDLE;
+    }
+
+    return info;
+}
+
 VkExtent3D vkd3d_meta_get_clear_image_uav_workgroup_size(VkImageViewType view_type)
 {
     switch (view_type)
@@ -642,6 +752,28 @@ VkExtent3D vkd3d_meta_get_clear_image_uav_workgroup_size(VkImageViewType view_ty
             return result;
         }
     }
+}
+
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_raw_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
+        uint32_t pattern_size)
+{
+    struct vkd3d_fill_buffer_ops *meta_fill_buffer_ops = &meta_ops->fill_buffer;
+    struct vkd3d_clear_uav_pipeline info;
+
+    info.vk_set_layout = VK_NULL_HANDLE;
+    info.vk_pipeline_layout = meta_fill_buffer_ops->vk_pipeline_layout;
+
+    if (pattern_size && pattern_size <= ARRAY_SIZE(meta_fill_buffer_ops->vk_pipelines))
+    {
+        info.vk_pipeline = meta_fill_buffer_ops->vk_pipelines[pattern_size - 1u];
+    }
+    else
+    {
+        ERR("Invalid fill size %u.\n", pattern_size);
+        info.vk_pipeline = VK_NULL_HANDLE;
+    }
+
+    return info;
 }
 
 static void vkd3d_copy_image_ops_cleanup(struct vkd3d_copy_image_ops *meta_copy_image_ops,
@@ -2477,6 +2609,9 @@ HRESULT vkd3d_meta_ops_init(struct vkd3d_meta_ops *meta_ops, struct d3d12_device
     if (FAILED(hr = vkd3d_clear_uav_ops_init(&meta_ops->clear_uav_legacy, device, false)))
         goto fail_clear_uav_ops_legacy;
 
+    if (FAILED(hr = vkd3d_fill_buffer_ops_init(&meta_ops->fill_buffer, device)))
+        goto fail_fill_buffer_ops;
+
     if (d3d12_device_use_descriptor_heap(device))
         if (FAILED(hr = vkd3d_copy_image_ops_init(&meta_ops->copy_image_heap, device, true)))
             goto fail_copy_image_heap_ops;
@@ -2557,6 +2692,8 @@ fail_copy_buffer_image_heap_ops:
 fail_copy_image_legacy_ops:
     vkd3d_copy_image_ops_cleanup(&meta_ops->copy_image_heap, device);
 fail_copy_image_heap_ops:
+    vkd3d_fill_buffer_ops_cleanup(&meta_ops->fill_buffer, device);
+fail_fill_buffer_ops:
     vkd3d_clear_uav_ops_cleanup(&meta_ops->clear_uav_legacy, device);
 fail_clear_uav_ops_legacy:
     vkd3d_clear_uav_ops_cleanup(&meta_ops->clear_uav_heap, device);
@@ -2583,6 +2720,7 @@ HRESULT vkd3d_meta_ops_cleanup(struct vkd3d_meta_ops *meta_ops, struct d3d12_dev
     vkd3d_copy_buffer_image_ops_cleanup(&meta_ops->copy_buffer_image_legacy, device);
     vkd3d_resolve_image_ops_cleanup(&meta_ops->resolve_image_heap, device);
     vkd3d_resolve_image_ops_cleanup(&meta_ops->resolve_image_legacy, device);
+    vkd3d_fill_buffer_ops_cleanup(&meta_ops->fill_buffer, device);
     vkd3d_clear_uav_ops_cleanup(&meta_ops->clear_uav_heap, device);
     vkd3d_clear_uav_ops_cleanup(&meta_ops->clear_uav_legacy, device);
     vkd3d_meta_ops_common_cleanup(&meta_ops->common, device);
