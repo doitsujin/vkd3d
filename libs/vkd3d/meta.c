@@ -441,6 +441,10 @@ static void vkd3d_clear_uav_ops_cleanup(struct vkd3d_clear_uav_ops *meta_clear_u
     }
 
     VK_CALL(vkDestroyPipeline(device->vk_device, meta_clear_uav_ops->fill_buffer_sint, NULL));
+
+    VK_CALL(vkDestroyPipeline(device->vk_device, meta_clear_uav_ops->clear_texture_1d_sint, NULL));
+    VK_CALL(vkDestroyPipeline(device->vk_device, meta_clear_uav_ops->clear_texture_2d_sint, NULL));
+    VK_CALL(vkDestroyPipeline(device->vk_device, meta_clear_uav_ops->clear_texture_3d_sint, NULL));
 }
 
 static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_uav_ops,
@@ -513,6 +517,15 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
       { &meta_clear_uav_ops->fill_buffer_sint,
         &meta_clear_uav_ops->vk_pipeline_layout_buffer,
         SPIRV_CODE(cs_fill_buffer_sint) },
+      { &meta_clear_uav_ops->clear_texture_1d_sint,
+        &meta_clear_uav_ops->vk_pipeline_layout_image,
+        SPIRV_CODE(cs_clear_texture_1d_sint) },
+      { &meta_clear_uav_ops->clear_texture_2d_sint,
+        &meta_clear_uav_ops->vk_pipeline_layout_image,
+        SPIRV_CODE(cs_clear_texture_2d_sint) },
+      { &meta_clear_uav_ops->clear_texture_3d_sint,
+        &meta_clear_uav_ops->vk_pipeline_layout_image,
+        SPIRV_CODE(cs_clear_texture_3d_sint) },
     };
 
     memset(meta_clear_uav_ops, 0, sizeof(*meta_clear_uav_ops));
@@ -617,6 +630,51 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct v
     }
 
     return info;
+}
+
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_texture_pipeline(struct vkd3d_meta_ops *meta_ops,
+        VkImageViewType image_view_type, enum vkd3d_format_type format_type, bool heap)
+{
+    struct vkd3d_clear_uav_ops *meta_clear_uav_ops = heap ? &meta_ops->clear_uav_heap : &meta_ops->clear_uav_legacy;
+    VkPipeline pipeline_1d, pipeline_2d, pipeline_3d;
+    struct vkd3d_clear_uav_pipeline result;
+
+    switch (format_type)
+    {
+        case VKD3D_FORMAT_TYPE_SINT:
+            pipeline_1d = meta_clear_uav_ops->clear_texture_1d_sint;
+            pipeline_2d = meta_clear_uav_ops->clear_texture_2d_sint;
+            pipeline_3d = meta_clear_uav_ops->clear_texture_3d_sint;
+            break;
+
+        case VKD3D_FORMAT_TYPE_UINT:
+            pipeline_1d = meta_clear_uav_ops->clear_uint.image_1d_array;
+            pipeline_2d = meta_clear_uav_ops->clear_uint.image_2d_array;
+            pipeline_3d = meta_clear_uav_ops->clear_uint.image_3d;
+            break;
+
+        default:
+            pipeline_1d = meta_clear_uav_ops->clear_float.image_1d_array;
+            pipeline_2d = meta_clear_uav_ops->clear_float.image_2d_array;
+            pipeline_3d = meta_clear_uav_ops->clear_float.image_3d;
+            break;
+    }
+
+    result.vk_set_layout = meta_clear_uav_ops->vk_set_layout_image;
+    result.vk_pipeline_layout = meta_clear_uav_ops->vk_pipeline_layout_image;
+
+    switch (image_view_type)
+    {
+        case VK_IMAGE_VIEW_TYPE_1D_ARRAY: result.vk_pipeline = pipeline_1d; break;
+        case VK_IMAGE_VIEW_TYPE_2D_ARRAY: result.vk_pipeline = pipeline_2d; break;
+        case VK_IMAGE_VIEW_TYPE_3D: result.vk_pipeline = pipeline_3d; break;
+
+        default:
+            ERR("Unhandled image view type %d.\n", image_view_type);
+            break;
+    }
+
+    return result;
 }
 
 static void vkd3d_fill_buffer_ops_cleanup(struct vkd3d_fill_buffer_ops *meta_fill_buffer_ops,

@@ -41,6 +41,9 @@ enum vkd3d_meta_copy_mode
 #include <cs_clear_uav_image_2d_uint.h>
 #include <cs_clear_uav_image_3d_float.h>
 #include <cs_clear_uav_image_3d_uint.h>
+#include <cs_clear_texture_1d_sint.h>
+#include <cs_clear_texture_2d_sint.h>
+#include <cs_clear_texture_3d_sint.h>
 #include <cs_fill_buffer_raw_1b.h>
 #include <cs_fill_buffer_raw_2b.h>
 #include <cs_fill_buffer_raw_4b.h>

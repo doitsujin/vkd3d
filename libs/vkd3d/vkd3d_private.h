@@ -4778,6 +4778,10 @@ struct vkd3d_clear_uav_ops
     struct vkd3d_clear_uav_pipelines clear_uint;
 
     VkPipeline fill_buffer_sint;
+
+    VkPipeline clear_texture_1d_sint;
+    VkPipeline clear_texture_2d_sint;
+    VkPipeline clear_texture_3d_sint;
 };
 
 struct vkd3d_fill_buffer_ops
@@ -5285,6 +5289,8 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_buffer_uav_pipeline(struct 
         bool as_uint, bool raw, bool heap);
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct vkd3d_meta_ops *meta_ops,
         VkImageViewType image_view_type, bool as_uint, bool heap);
+struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_texture_pipeline(struct vkd3d_meta_ops *meta_ops,
+        VkImageViewType image_view_type, enum vkd3d_format_type format_type, bool heap);
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_typed_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
         enum vkd3d_format_type format_type, bool heap);
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_fill_raw_buffer_pipeline(struct vkd3d_meta_ops *meta_ops,
