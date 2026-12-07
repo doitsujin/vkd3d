@@ -573,7 +573,7 @@ static inline unsigned int format_size_planar(DXGI_FORMAT format, unsigned int p
     }
 }
 
-static inline unsigned int format_to_footprint_format(DXGI_FORMAT format, unsigned int plane)
+static inline DXGI_FORMAT format_to_footprint_format(DXGI_FORMAT format, unsigned int plane)
 {
     if (format_is_depth_and_stencil(format))
         return plane ? DXGI_FORMAT_R8_TYPELESS : DXGI_FORMAT_R32_TYPELESS;
