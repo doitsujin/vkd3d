@@ -23642,10 +23642,1031 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearBoundRenderTargetViews(d3d
     }
 }
 
+enum vkd3d_clear_texture_path
+{
+    VKD3D_CLEAR_TEXTURE_PATH_DIRECT,
+    VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET,
+    VKD3D_CLEAR_TEXTURE_PATH_COMPUTE,
+    VKD3D_CLEAR_TEXTURE_PATH_COPY,
+    VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED,
+};
+
+struct vkd3d_clear_texture_temp_image
+{
+    VkImage image;
+    VkExtent3D extent;
+    struct vkd3d_format *format;
+};
+
+static VkImageSubresourceRange d3d12_clear_texture_get_subresource_range(struct d3d12_resource *resource,
+        const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    if (desc->SubresourceIndex == UINT_MAX)
+    {
+        VkImageSubresourceRange vk_subresources;
+        vk_subresources.aspectMask = resource->format->vk_aspect_mask;
+        vk_subresources.baseArrayLayer = 0;
+        vk_subresources.baseMipLevel = 0;
+        vk_subresources.layerCount = d3d12_resource_desc_get_layer_count(&resource->desc);
+        vk_subresources.levelCount = d3d12_resource_desc_get_active_level_count(&resource->desc);
+        return vk_subresources;
+    }
+    else
+    {
+        VkImageSubresource vk_subresource = d3d12_resource_get_vk_subresource(
+                resource, desc->SubresourceIndex, false);
+
+        return vk_subresource_range_from_subresource(&vk_subresource);
+    }
+}
+
+static bool d3d12_clear_texture_get_clear_region(struct d3d12_resource *resource,
+        const D3D12_CLEAR_TEXTURE_DESC *desc, UINT subresource_idx, VkOffset3D *offset, VkExtent3D *extent)
+{
+    struct vkd3d_format_footprint plane_footprint;
+    VkImageSubresource vk_subresource;
+    VkExtent3D subresource_extent;
+    uint32_t plane_idx;
+    D3D12_BOX box;
+
+    if (subresource_idx == UINT_MAX)
+        subresource_idx = 0;
+
+    subresource_extent = d3d12_resource_desc_get_subresource_extent(
+            &resource->desc, resource->format, subresource_idx);
+
+    if (!desc->pRegion)
+    {
+        offset->x = 0;
+        offset->y = 0;
+        offset->z = 0;
+
+        *extent = subresource_extent;
+    }
+    else
+    {
+        box = *desc->pRegion;
+
+        /* For planar formats, the box is given in terms of the image size
+         * even if only one subresource is being cleared */
+        vk_subresource = d3d12_resource_get_vk_subresource(resource, subresource_idx, false);
+
+        plane_idx = d3d12_plane_index_from_vk_aspect(vk_subresource.aspectMask);
+        plane_footprint = vkd3d_format_footprint_for_plane(resource->format, plane_idx);
+
+        box.left >>= plane_footprint.subsample_x_log2;
+        box.right >>= plane_footprint.subsample_x_log2;
+        box.top >>= plane_footprint.subsample_y_log2;
+        box.bottom >>= plane_footprint.subsample_y_log2;
+
+        offset->x = max(0, min(box.left, subresource_extent.width));
+        offset->y = max(0, min(box.top, subresource_extent.height));
+        offset->z = max(0, min(box.front, subresource_extent.depth));
+
+        extent->width = max(min(box.right, subresource_extent.width), (UINT)offset->x) - offset->x;
+        extent->height = max(min(box.bottom, subresource_extent.height), (UINT)offset->y) - offset->y;
+        extent->depth = max(min(box.back, subresource_extent.depth), (UINT)offset->z) - offset->z;
+
+        /* Verify that clear region is not degenerate */
+        if (!extent->width || !extent->height || !extent->depth)
+        {
+            WARN("Got empty clear region for subresource %u.\n", subresource_idx);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool d3d12_clear_texture_writes_full_subresource(struct d3d12_resource *resource,
+        const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    VkExtent3D clear_extent, subresource_extent;
+    VkOffset3D clear_offset;
+
+    if (!desc->pRegion)
+        return true;
+
+    /* The clear region is given in terms of the resource format rather
+     * than the clear format. This matters for block-compressed images */
+    subresource_extent = d3d12_resource_desc_get_subresource_extent(&resource->desc,
+            resource->format, desc->SubresourceIndex != UINT_MAX ? desc->SubresourceIndex : 0u);
+
+    d3d12_clear_texture_get_clear_region(resource, desc,
+            desc->SubresourceIndex, &clear_offset, &clear_extent);
+
+    return clear_extent.width == subresource_extent.width &&
+            clear_extent.height == subresource_extent.height &&
+            clear_extent.depth == subresource_extent.depth;
+}
+
+static enum vkd3d_clear_texture_path d3d12_command_list_determine_clear_texture_path(struct d3d12_command_list *list,
+        const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource(desc->pTexture);
+    const struct vkd3d_format *image_format, *clear_format;
+    bool is_depth_stencil, is_planar, is_format_compatible;
+    uint32_t clear_format_size, image_format_size;
+    VkImageSubresourceRange subresources;
+    unsigned int i;
+
+    subresources = d3d12_clear_texture_get_subresource_range(resource, desc);
+
+    image_format = resource->format;
+
+    is_depth_stencil = !!(image_format->vk_aspect_mask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+    is_planar = !!(image_format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT);
+
+    clear_format = desc->Format ? vkd3d_get_format(list->device, desc->Format, is_depth_stencil) : image_format;
+
+    /* Typeless formats are not allowed in general. Planar video formats are
+     * an exception in that bit-exact copies are done for each plane. */
+    if (clear_format->type == VKD3D_FORMAT_TYPE_TYPELESS && !is_planar)
+    {
+        WARN("Cannot clear image format %u with typeless format %u.\n",
+                image_format->dxgi_format, clear_format->dxgi_format);
+        return VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED;
+    }
+
+    /* D3D12 allows this. We could technically try and abuse multisampled storage
+     * image here, but for now, don't bother until something actually needs that. */
+    if (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT && resource->desc.SampleDesc.Count > 1u)
+    {
+        FIXME("Cannot clear multisampled image on compute queue.\n");
+        return VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED;
+    }
+
+    if (is_depth_stencil)
+    {
+        if (image_format->vk_format != clear_format->vk_format)
+        {
+            FIXME("Trying to clear depth-stencil format %u with incompatible format %u.\n",
+                    image_format->dxgi_format, clear_format->dxgi_format);
+            return VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED;
+        }
+
+        if (list->type == D3D12_COMMAND_LIST_TYPE_COMPUTE)
+        {
+            /* On a compute queue, the best we can do is create and clear a color
+             * image and copy that to the relevant depth or stencil aspect. */
+            VkFormatFeatureFlags2 required_features = 0;
+
+            if (subresources.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
+                required_features = VK_FORMAT_FEATURE_2_DEPTH_COPY_ON_COMPUTE_QUEUE_BIT_KHR;
+            if (subresources.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT)
+                required_features = VK_FORMAT_FEATURE_2_STENCIL_COPY_ON_COMPUTE_QUEUE_BIT_KHR;
+
+            if (!list->device->device_info.maintenance_8_features.maintenance8 ||
+                    !list->device->device_info.maintenance_10_features.maintenance10 ||
+                    required_features & ~clear_format->vk_format_features)
+            {
+                FIXME("Clearing depth-stencil format %u on compute queue not supported.\n", clear_format->dxgi_format);
+                return VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED;
+            }
+
+            return VKD3D_CLEAR_TEXTURE_PATH_COPY;
+        }
+
+        /* We unconditionally allow DSV creation for all depth/stencil images */
+        if (!d3d12_clear_texture_writes_full_subresource(resource, desc))
+            return VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET;
+
+        return VKD3D_CLEAR_TEXTURE_PATH_DIRECT;
+    }
+
+    if (is_planar)
+    {
+        /* We need a view for planar images, vkCmdClearColorImage is not allowed.
+         * However, we allow creating views for all size-compatible formats.
+         * If we can't clear in-place, copy each plane from a temporary color
+         * image instead. */
+        if (list->type == D3D12_COMMAND_LIST_TYPE_DIRECT &&
+                (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
+                (clear_format->vk_format_features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT))
+            return VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET;
+
+        if ((resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+                (clear_format->vk_format_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT))
+            return VKD3D_CLEAR_TEXTURE_PATH_COMPUTE;
+
+        return VKD3D_CLEAR_TEXTURE_PATH_COPY;
+    }
+
+    /* For color images, if the formats already match, use vkCmdClearColorImage. */
+    if (clear_format->vk_format == image_format->vk_format &&
+            !vkd3d_format_is_compressed(clear_format) &&
+            d3d12_clear_texture_writes_full_subresource(resource, desc))
+        return VKD3D_CLEAR_TEXTURE_PATH_DIRECT;
+
+    /* Otherwise, try to do an in-place clear with a view. */
+    is_format_compatible = clear_format->vk_format == image_format->vk_format;
+
+    for (i = 0; i < resource->format_compatibility_list.format_count && !is_format_compatible; i++)
+    {
+        if (resource->format_compatibility_list.vk_formats[i] == clear_format->vk_format)
+            is_format_compatible = true;
+    }
+
+    if (is_format_compatible)
+    {
+        if (list->type == D3D12_COMMAND_LIST_TYPE_DIRECT &&
+                (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
+                (clear_format->vk_format_features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT))
+            return VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET;
+
+        if ((resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+                (clear_format->vk_format_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT))
+            return VKD3D_CLEAR_TEXTURE_PATH_COMPUTE;
+    }
+
+    /* If we can't clear in-place, fall back to a copy. We can trivially clear
+     * all color formats on both graphics and compute queues. The clear format
+     * must be size-compatible with the image format. */
+    clear_format_size = vkd3d_format_is_compressed(clear_format) ? clear_format->block_byte_count : clear_format->byte_count;
+    image_format_size = vkd3d_format_is_compressed(image_format) ? image_format->block_byte_count : image_format->byte_count;
+
+    if (clear_format_size != image_format_size)
+    {
+        WARN("Clear format %u not size-compatible with image format %u.\n",
+                clear_format->dxgi_format, image_format->dxgi_format);
+        return VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED;
+    }
+
+    return VKD3D_CLEAR_TEXTURE_PATH_COPY;
+}
+
+static VkImageLayout d3d12_clear_texture_get_layout(struct d3d12_command_list *list,
+    struct d3d12_resource *resource, enum vkd3d_clear_texture_path path)
+{
+    if (d3d12_device_supports_unified_layouts(list->device))
+        return VK_IMAGE_LAYOUT_GENERAL;
+
+    switch (path)
+    {
+        case VKD3D_CLEAR_TEXTURE_PATH_DIRECT:
+        case VKD3D_CLEAR_TEXTURE_PATH_COPY:
+            return d3d12_resource_pick_layout(resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+        case VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET:
+            return d3d12_resource_pick_layout(resource, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL);
+
+        case VKD3D_CLEAR_TEXTURE_PATH_COMPUTE:
+            return VK_IMAGE_LAYOUT_GENERAL;
+
+        case VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED:
+            break;
+    }
+
+    assert(false);
+    return VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+static void d3d12_clear_texture_get_stage_access_masks(struct d3d12_resource *resource,
+        enum vkd3d_clear_texture_path path, VkPipelineStageFlags2 *vk_stage_mask, VkAccessFlags2 *vk_access_mask)
+{
+    switch (path)
+    {
+        case VKD3D_CLEAR_TEXTURE_PATH_DIRECT:
+            *vk_stage_mask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            *vk_access_mask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            break;
+
+        case VKD3D_CLEAR_TEXTURE_PATH_COPY:
+            *vk_stage_mask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            *vk_access_mask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            break;
+
+        case VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET:
+            if (resource->format->vk_aspect_mask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+            {
+                *vk_stage_mask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                *vk_access_mask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            }
+            else
+            {
+                *vk_stage_mask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                *vk_access_mask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            }
+            break;
+
+        case VKD3D_CLEAR_TEXTURE_PATH_COMPUTE:
+            *vk_stage_mask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            *vk_access_mask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            break;
+
+        case VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED:
+            assert(false);
+            break;
+    }
+}
+
+static void d3d12_command_list_clear_texture_transition_images(struct d3d12_command_list *list,
+        UINT num_descs, const D3D12_CLEAR_TEXTURE_DESC *clear_descs, bool before_clear)
+{
+    struct d3d12_command_list_barrier_batch batch;
+    VkImageLayout external_layout, clear_layout;
+    VkImageMemoryBarrier2 vk_image_barrier;
+    const D3D12_CLEAR_TEXTURE_DESC *desc;
+    VkPipelineStageFlags2 vk_stage_mask;
+    enum vkd3d_clear_texture_path path;
+    struct d3d12_resource *resource;
+    VkAccessFlags2 vk_access_mask;
+    unsigned int i;
+    bool discard;
+
+    d3d12_command_list_barrier_batch_init(&batch);
+
+    for (i = 0; i < num_descs; i++)
+    {
+        desc = &clear_descs[i];
+        path = d3d12_command_list_determine_clear_texture_path(list, desc);
+
+        if (path == VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED)
+            continue;
+
+        resource = impl_from_ID3D12Resource(desc->pTexture);
+
+        /* Resources are currently in COPY stage */
+        d3d12_clear_texture_get_stage_access_masks(resource, path, &vk_stage_mask, &vk_access_mask);
+
+        if (d3d12_device_supports_unified_layouts(list->device))
+            clear_layout = VK_IMAGE_LAYOUT_GENERAL;
+        else
+            clear_layout = d3d12_clear_texture_get_layout(list, resource, path);
+
+        external_layout = resource->common_layout;
+
+        /* Need to re-initialize image if this is a full subresource clear */
+        if (before_clear)
+        {
+            discard = d3d12_resource_may_alias_other_resources(resource) &&
+                    d3d12_clear_texture_writes_full_subresource(resource, desc);
+
+            if (discard)
+                external_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+            d3d12_command_list_track_resource_usage(list, resource, !discard);
+
+            /* Can't use d3d12_command_list_transition_image_layout_with_global_memory_barrier
+             * here due to SubresourceRange vs SubresourceLayout mismatch */
+            vk_image_memory_barrier_for_transition(&vk_image_barrier, resource,
+                    desc->SubresourceIndex, external_layout, clear_layout,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_NONE,
+                    vk_stage_mask, vk_access_mask, 0);
+        }
+        else
+        {
+            vk_image_memory_barrier_for_transition(&vk_image_barrier, resource,
+                    desc->SubresourceIndex, clear_layout, external_layout,
+                    vk_stage_mask, vk_access_mask, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_NONE, 0);
+        }
+
+        d3d12_command_list_barrier_batch_add_layout_transition(list, &batch, &vk_image_barrier);
+    }
+
+    d3d12_command_list_barrier_batch_end(list, &batch);
+}
+
+const struct vkd3d_format *d3d12_clear_texture_get_plane_format(struct d3d12_command_list *list,
+        const struct vkd3d_format *clear_format, uint32_t plane_idx)
+{
+    DXGI_FORMAT plane_format;
+
+    if (!(clear_format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT))
+        return clear_format;
+
+    plane_format = clear_format->plane_footprints[plane_idx].dxgi_format;
+    return vkd3d_clear_uav_find_uint_format(list->device, plane_format);
+}
+
+void d3d12_clear_texture_get_plane_clear_value(struct d3d12_command_list *list,
+        const D3D12_CLEAR_TEXTURE_DESC *desc, const struct vkd3d_format *clear_format,
+        uint32_t plane_idx, VkClearValue *clear_value)
+{
+    /* All the planar formats we support have one component for Y and two for UV */
+    unsigned int i;
+
+    if (clear_format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT)
+    {
+        clear_format = d3d12_clear_texture_get_plane_format(list, clear_format, plane_idx);
+
+        for (i = 0u; i < 4u; i++)
+            clear_value->color.uint32[i] = desc->ClearValue.Uints[(i + plane_idx) % 4u];
+
+        vkd3d_mask_int_clear_color(&clear_value->color, clear_format);
+    }
+    else if (clear_format->vk_aspect_mask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+    {
+        clear_value->depthStencil.depth = desc->ClearValue.Floats[0];
+        clear_value->depthStencil.stencil = desc->ClearValue.Uints[1];
+    }
+    else
+    {
+        memcpy(clear_value->color.uint32, desc->ClearValue.Uints, sizeof(clear_value->color.uint32));
+    }
+}
+
+void d3d12_command_list_clear_texture_direct(struct d3d12_command_list *list, const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource(desc->pTexture);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkImageSubresourceRange vk_subresource;
+    VkClearValue clear_value;
+    VkImageLayout vk_layout;
+
+    vk_subresource = d3d12_clear_texture_get_subresource_range(resource, desc);
+    vk_layout = d3d12_clear_texture_get_layout(list, resource, VKD3D_CLEAR_TEXTURE_PATH_DIRECT);
+
+    if (vk_subresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+    {
+        clear_value.depthStencil.depth = desc->ClearValue.Floats[0];
+        clear_value.depthStencil.stencil = desc->ClearValue.Uints[1];
+
+        VK_CALL(vkCmdClearDepthStencilImage(list->cmd.vk_command_buffer,
+                resource->res.vk_image, vk_layout, &clear_value.depthStencil,
+                1u, &vk_subresource));
+    }
+    else
+    {
+        memcpy(clear_value.color.uint32, desc->ClearValue.Uints, sizeof(clear_value.color.uint32));
+
+        VK_CALL(vkCmdClearColorImage(list->cmd.vk_command_buffer,
+                resource->res.vk_image, vk_layout, &clear_value.color,
+                1u, &vk_subresource));
+    }
+}
+
+void d3d12_command_list_clear_texture_render_target(struct d3d12_command_list *list, const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource(desc->pTexture);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    struct vkd3d_texture_view_desc view_desc;
+    const struct vkd3d_format *clear_format;
+    VkRenderingAttachmentInfo vk_attachment;
+    unsigned int subresource_idx, plane_idx;
+    VkImageSubresourceRange vk_subresource;
+    VkRenderingInfo vk_render;
+    struct vkd3d_view *view;
+    VkExtent3D clear_extent;
+    VkOffset3D clear_offset;
+    bool is_depth_stencil;
+    unsigned int i;
+
+    vk_subresource = d3d12_clear_texture_get_subresource_range(resource, desc);
+
+    is_depth_stencil = vk_subresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    clear_format = desc->Format ? vkd3d_get_format(list->device, desc->Format, is_depth_stencil) : resource->format;
+
+    memset(&vk_attachment, 0, sizeof(vk_attachment));
+    vk_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    vk_attachment.imageLayout = d3d12_clear_texture_get_layout(list, resource, VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET);
+    vk_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    vk_attachment.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+
+    memset(&vk_render, 0, sizeof(vk_render));
+    vk_render.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+
+    if (is_depth_stencil)
+    {
+        if (vk_subresource.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
+            vk_render.pDepthAttachment = &vk_attachment;
+        if (vk_subresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT)
+            vk_render.pStencilAttachment = &vk_attachment;
+    }
+    else
+    {
+        vk_render.colorAttachmentCount = 1u;
+        vk_render.pColorAttachments = &vk_attachment;
+    }
+
+    while (vk_subresource.aspectMask)
+    {
+        memset(&view_desc, 0, sizeof(view_desc));
+        view_desc.image = resource->res.vk_image;
+        view_desc.image_usage = is_depth_stencil
+                ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        view_desc.aspect_mask = is_depth_stencil ? vk_subresource.aspectMask
+                : (vk_subresource.aspectMask & -vk_subresource.aspectMask);
+        view_desc.allowed_swizzle = false;
+        view_desc.layer_idx = vk_subresource.baseArrayLayer;
+        view_desc.layer_count = vk_subresource.layerCount;
+        view_desc.miplevel_count = 1;
+        view_desc.view_type = resource->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D
+                ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+
+        plane_idx = is_depth_stencil ? 0u : d3d12_plane_index_from_vk_aspect(view_desc.aspect_mask);
+        view_desc.format = d3d12_clear_texture_get_plane_format(list, clear_format, plane_idx);
+
+        d3d12_clear_texture_get_plane_clear_value(list, desc,
+                clear_format, plane_idx, &vk_attachment.clearValue);
+
+        for (i = vk_subresource.baseMipLevel; i < vk_subresource.baseMipLevel + vk_subresource.levelCount; i++)
+        {
+            /* Layer index doesn't affect clear region */
+            subresource_idx = i + plane_idx * d3d12_resource_desc_get_sub_resource_count_per_plane(&resource->desc);
+
+            if (!d3d12_clear_texture_get_clear_region(resource, desc, subresource_idx, &clear_offset, &clear_extent))
+                break;
+
+            view_desc.miplevel_idx = i;
+
+            if (resource->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+            {
+                view_desc.layer_idx = clear_offset.z;
+                view_desc.layer_count = clear_extent.depth;
+            }
+
+            if (!vkd3d_create_texture_view(list->device, &view_desc, &view))
+            {
+                ERR("Failed to create image view.\n");
+                return;
+            }
+
+            if (!d3d12_command_allocator_add_view(list->allocator, view))
+            {
+                ERR("Failed to add image view.\n");
+                goto cleanup;
+            }
+
+            vk_attachment.imageView = view->vk_image_view;
+
+            vk_render.renderArea.offset.x = clear_offset.x;
+            vk_render.renderArea.offset.y = clear_offset.y;
+            vk_render.renderArea.extent.width = clear_extent.width;
+            vk_render.renderArea.extent.height = clear_extent.height;
+            vk_render.layerCount = view_desc.layer_count;
+
+            VK_CALL(vkCmdBeginRendering(list->cmd.vk_command_buffer, &vk_render));
+            VK_CALL(vkCmdEndRendering(list->cmd.vk_command_buffer));
+
+cleanup:
+            vkd3d_view_decref(view, list->device);
+        }
+
+        vk_subresource.aspectMask &= ~view_desc.aspect_mask;
+    }
+}
+
+void d3d12_command_list_clear_texture_compute(struct d3d12_command_list *list, const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource(desc->pTexture);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkExtent3D workgroup_count, workgroup_size;
+    struct vkd3d_clear_uav_pipeline pipeline;
+    struct vkd3d_texture_view_desc view_desc;
+    const struct vkd3d_format *clear_format;
+    unsigned int plane_idx, subresource_idx;
+    VkImageSubresourceRange vk_subresource;
+    struct vkd3d_clear_uav_args args;
+    VkDescriptorImageInfo image_info;
+    VkWriteDescriptorSet write_set;
+    uint32_t descriptor_index;
+    VkClearValue clear_value;
+    struct vkd3d_view *view;
+    VkExtent3D clear_extent;
+    VkOffset3D clear_offset;
+    unsigned int i;
+    bool use_heap;
+
+    d3d12_command_list_invalidate_current_pipeline(list, true);
+    d3d12_command_list_update_global_descriptor_buffer_meta(list);
+
+    vk_subresource = d3d12_clear_texture_get_subresource_range(resource, desc);
+
+    clear_format = desc->Format ? vkd3d_get_format(list->device, desc->Format, false) : resource->format;
+
+    while (vk_subresource.aspectMask)
+    {
+        memset(&view_desc, 0, sizeof(view_desc));
+        view_desc.image = resource->res.vk_image;
+        view_desc.image_usage = VK_IMAGE_USAGE_STORAGE_BIT;
+        view_desc.format = clear_format;
+        view_desc.aspect_mask = vk_subresource.aspectMask & -vk_subresource.aspectMask;
+        view_desc.allowed_swizzle = false;
+        view_desc.layer_idx = vk_subresource.baseArrayLayer;
+        view_desc.layer_count = vk_subresource.layerCount;
+        view_desc.miplevel_count = 1u;
+        view_desc.view_type = resource->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D
+            ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : (resource->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_3D);
+
+        plane_idx = d3d12_plane_index_from_vk_aspect(view_desc.aspect_mask);
+        view_desc.format = d3d12_clear_texture_get_plane_format(list, clear_format, plane_idx);
+
+        d3d12_clear_texture_get_plane_clear_value(list, desc, clear_format, plane_idx, &clear_value);
+
+        for (i = vk_subresource.baseMipLevel; i < vk_subresource.baseMipLevel + vk_subresource.levelCount; i++)
+        {
+            /* Layer doesn't affect clear region */
+            subresource_idx = i + plane_idx * d3d12_resource_desc_get_sub_resource_count_per_plane(&resource->desc);
+
+            if (!d3d12_clear_texture_get_clear_region(resource, desc, subresource_idx, &clear_offset, &clear_extent))
+                break;
+
+            view_desc.miplevel_idx = i;
+
+            if (view_desc.view_type == VK_IMAGE_VIEW_TYPE_3D)
+            {
+                view_desc.w_offset = clear_offset.z;
+                view_desc.w_size = clear_extent.depth;
+            }
+
+            view = NULL;
+            descriptor_index = d3d12_command_list_allocate_meta_image_view(list, &view_desc, VK_IMAGE_LAYOUT_GENERAL);
+            use_heap = descriptor_index != UINT_MAX;
+
+            pipeline = vkd3d_meta_get_clear_texture_pipeline(&list->device->meta_ops,
+                    view_desc.view_type, view_desc.format->type, use_heap);
+
+            VK_CALL(vkCmdBindPipeline(list->cmd.vk_command_buffer,
+                    VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.vk_pipeline));
+
+            if (use_heap)
+            {
+                d3d12_command_list_meta_push_descriptor_index(list,
+                        list->cmd.vk_command_buffer, 0, descriptor_index);
+            }
+            else
+            {
+                if (!vkd3d_create_texture_view(list->device, &view_desc, &view))
+                {
+                    ERR("Failed to create image view.\n");
+                    return;
+                }
+
+                if (!d3d12_command_allocator_add_view(list->allocator, view))
+                {
+                    ERR("Failed to add image view.\n");
+                    goto cleanup;
+                }
+
+                memset(&image_info, 0, sizeof(image_info));
+                image_info.imageView = view->vk_image_view;
+                image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+                memset(&write_set, 0, sizeof(write_set));
+                write_set.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write_set.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                write_set.descriptorCount = 1;
+                write_set.dstBinding = 0;
+                write_set.pImageInfo = &image_info;
+
+                VK_CALL(vkCmdPushDescriptorSetKHR(list->cmd.vk_command_buffer,
+                        VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.vk_pipeline_layout,
+                        0, 1, &write_set));
+            }
+
+            memset(&args, 0, sizeof(args));
+            args.clear_color = clear_value.color;
+            args.offset.x = clear_offset.x;
+            args.offset.y = clear_offset.y;
+            args.extent.width = clear_extent.width;
+            args.extent.height = clear_extent.height;
+
+            d3d12_command_list_meta_push_data(list, list->cmd.vk_command_buffer,
+                    pipeline.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                    sizeof(args), &args);
+
+            workgroup_size = vkd3d_meta_get_clear_image_uav_workgroup_size(view_desc.view_type);
+
+            workgroup_count.width = vkd3d_compute_workgroup_count(clear_extent.width, workgroup_size.width);
+            workgroup_count.height = vkd3d_compute_workgroup_count(clear_extent.height, workgroup_size.height);
+            workgroup_count.depth = vkd3d_compute_workgroup_count(
+                    max(clear_extent.depth, vk_subresource.layerCount), workgroup_size.depth);
+
+            VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, workgroup_count.width,
+                    workgroup_count.height, workgroup_count.depth));
+
+cleanup:
+            if (view)
+                vkd3d_view_decref(view, list->device);
+        }
+
+        vk_subresource.aspectMask &= ~view_desc.aspect_mask;
+    }
+}
+
+void d3d12_command_list_clear_texture_copy(struct d3d12_command_list *list, const D3D12_CLEAR_TEXTURE_DESC *desc)
+{
+    struct d3d12_resource *resource = impl_from_ID3D12Resource(desc->pTexture);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkImageSubresourceRange image_subresource, clear_subresource;
+    const struct vkd3d_format *clear_format, *plane_format;
+    VkExtent3D clear_extent, block_count, tile_extent;
+    unsigned int subresource_idx, plane_idx;
+    VkImageAspectFlags plane_aspects;
+    bool is_depth_stencil, is_planar;
+    D3D12_RESOURCE_DESC2 image_desc;
+    VkImageMemoryBarrier2 barrier;
+    VkCopyImageInfo2 copy_info;
+    unsigned int m, l, x, y, z;
+    VkDependencyInfo dep_info;
+    VkClearValue clear_value;
+    VkImageCopy2 regions[64];
+    VkOffset3D clear_offset;
+    VkImage scratch_image;
+    VkImageCopy2 *region;
+
+    /* The general idea here is to create a small temporary image tile with a format
+     * that we can use vkCmdClearColorImage on, then dispatch one or more copies from
+     * the temporary image to the destination image. */
+    image_subresource = d3d12_clear_texture_get_subresource_range(resource, desc);
+
+    clear_format = desc->Format ? vkd3d_get_format(list->device, desc->Format, false) : resource->format;
+    is_depth_stencil = !!(clear_format->vk_aspect_mask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+    is_planar = !!(resource->format->vk_aspect_mask & VK_IMAGE_ASPECT_PLANE_0_BIT);
+
+    memset(&dep_info, 0, sizeof(dep_info));
+    dep_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+    dep_info.imageMemoryBarrierCount = 1u;
+    dep_info.pImageMemoryBarriers = &barrier;
+
+    while (image_subresource.aspectMask)
+    {
+        plane_aspects = image_subresource.aspectMask;
+
+        memset(&clear_subresource, 0, sizeof(clear_subresource));
+        clear_subresource.aspectMask = plane_aspects;
+        clear_subresource.layerCount = 1u;
+        clear_subresource.levelCount = 1u;
+
+        plane_idx = 0;
+
+        if (is_planar || (is_depth_stencil && list->type != D3D12_COMMAND_LIST_TYPE_DIRECT))
+        {
+            /* We can only clear planar images and depth-stencil on compute queues by
+             * clearing a color image and then dispatching a copy one aspect at a time,
+             * as long as maintenance8 is available. */
+            plane_aspects &= -plane_aspects;
+            plane_idx = d3d12_plane_index_from_vk_aspect(plane_aspects);
+
+            clear_subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        }
+
+        plane_format = d3d12_clear_texture_get_plane_format(list, clear_format, plane_idx);
+        d3d12_clear_texture_get_plane_clear_value(list, desc, clear_format, plane_idx, &clear_value);
+
+        if (vkd3d_format_is_compressed(clear_format))
+        {
+            plane_format = vkd3d_get_format(list->device, clear_format->block_byte_count == 16u
+                    ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32_UINT, false);
+        }
+        else if (is_depth_stencil && list->type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+        {
+            if (plane_aspects == VK_IMAGE_ASPECT_STENCIL_BIT)
+            {
+                plane_format = vkd3d_get_format(list->device, DXGI_FORMAT_R8_UINT, false);
+                clear_value.color.uint32[0] = clear_value.depthStencil.stencil & 0xffu;
+            }
+            else
+            {
+                switch (clear_format->vk_format)
+                {
+                    case VK_FORMAT_D16_UNORM:
+                        plane_format = vkd3d_get_format(list->device, DXGI_FORMAT_R16_UNORM, false);
+                        clear_value.color.float32[0] = clear_value.depthStencil.depth;
+                        break;
+
+                    case VK_FORMAT_D24_UNORM_S8_UINT:
+                    case VK_FORMAT_X8_D24_UNORM_PACK32:
+                        if (clear_value.depthStencil.depth != 0.0f && clear_value.depthStencil.depth != 1.0f)
+                            WARN("Inexact D24 clear.\n");
+
+                        plane_format = vkd3d_get_format(list->device, DXGI_FORMAT_R32_UINT, false);
+                        clear_value.color.uint32[0] = min(0xffffffu, (uint32_t)round(
+                            clear_value.depthStencil.depth * (float)0xffffffu));
+                        break;
+
+                    case VK_FORMAT_D32_SFLOAT:
+                    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+                        plane_format = vkd3d_get_format(list->device, DXGI_FORMAT_R32_FLOAT, false);
+                        clear_value.color.float32[0] = clear_value.depthStencil.depth;
+                        break;
+
+                    default:
+                        ERR("Unhandled format %#x.\n", clear_format->vk_format);
+                }
+            }
+        }
+
+        /* Create small temporary image and clear it */
+        subresource_idx = image_subresource.baseMipLevel +
+                plane_idx * d3d12_resource_desc_get_sub_resource_count_per_plane(&resource->desc);
+
+        d3d12_clear_texture_get_clear_region(resource, desc,
+                subresource_idx, &clear_offset, &clear_extent);
+
+        block_count = clear_extent;
+
+        if (vkd3d_format_is_compressed(clear_format))
+            block_count = vkd3d_compute_block_count(block_count, clear_format);
+
+        memset(&image_desc, 0, sizeof(image_desc));
+        image_desc.Dimension = resource->desc.Dimension;
+        image_desc.Format = plane_format->dxgi_format;
+        image_desc.MipLevels = 1;
+        image_desc.SampleDesc.Count = resource->desc.SampleDesc.Count;
+        image_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+        if (resource->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+        {
+            image_desc.Width = min(block_count.width, 32);
+            image_desc.Height = min(block_count.height, 32);
+            image_desc.DepthOrArraySize = min(block_count.depth, 16);
+        }
+        else
+        {
+            image_desc.Width = min(block_count.width, 128);
+            image_desc.Height = min(block_count.height, 128);
+            image_desc.DepthOrArraySize = 1u;
+        }
+
+        if (resource->desc.SampleDesc.Count > 1)
+        {
+            image_desc.Flags = resource->desc.Flags & (
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        }
+
+        if (!(scratch_image = d3d12_command_allocator_create_scratch_image(list->allocator, &image_desc)))
+        {
+            ERR("Failed to create scratch image for clear.\n");
+            return;
+        }
+
+        tile_extent.width = image_desc.Width;
+        tile_extent.height = image_desc.Height;
+        tile_extent.depth = image_desc.DepthOrArraySize;
+
+        if (vkd3d_format_is_compressed(clear_format))
+            tile_extent = vkd3d_compute_texel_count_from_blocks(tile_extent, clear_format);
+
+        /* TODO do the initialization + clear in some sort of init command buffer
+         * in order to avoid barriers. Also consider reusing scratch images in
+         * some way. */
+        memset(&barrier, 0, sizeof(barrier));
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barrier.image = scratch_image;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barrier.subresourceRange = clear_subresource;
+
+        VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
+
+        if (clear_subresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+        {
+            VK_CALL(vkCmdClearDepthStencilImage(list->cmd.vk_command_buffer,
+                    scratch_image, VK_IMAGE_LAYOUT_GENERAL,
+                    &clear_value.depthStencil, 1u, &clear_subresource));
+        }
+        else
+        {
+            VK_CALL(vkCmdClearColorImage(list->cmd.vk_command_buffer,
+                    scratch_image, VK_IMAGE_LAYOUT_GENERAL,
+                    &clear_value.color, 1u, &clear_subresource));
+        }
+
+        memset(&barrier, 0, sizeof(barrier));
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        barrier.image = scratch_image;
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        barrier.subresourceRange = clear_subresource;
+
+        VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
+
+        memset(&copy_info, 0, sizeof(copy_info));
+        copy_info.sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2;
+        copy_info.srcImage = scratch_image;
+        copy_info.srcImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        copy_info.dstImage = resource->res.vk_image;
+        copy_info.dstImageLayout = d3d12_clear_texture_get_layout(list, resource, VKD3D_CLEAR_TEXTURE_PATH_COPY);
+        copy_info.regionCount = 0;
+        copy_info.pRegions = regions;
+
+        for (m = image_subresource.baseMipLevel; m < image_subresource.baseMipLevel + image_subresource.levelCount; m++)
+        {
+            subresource_idx = m + plane_idx * d3d12_resource_desc_get_sub_resource_count_per_plane(&resource->desc);
+
+            if (!d3d12_clear_texture_get_clear_region(resource, desc,
+                    subresource_idx, &clear_offset, &clear_extent))
+                continue;
+
+            for (l = image_subresource.baseArrayLayer; l < image_subresource.baseArrayLayer + image_subresource.layerCount; l++)
+            {
+                for (z = 0; z < clear_extent.depth; z += tile_extent.depth)
+                {
+                    for (y = 0; y < clear_extent.height; y += tile_extent.height)
+                    {
+                        for (x = 0; x < clear_extent.width; x += tile_extent.width)
+                        {
+                            region = &regions[copy_info.regionCount++];
+
+                            memset(region, 0, sizeof(*region));
+                            region->sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2;
+
+                            region->srcSubresource.aspectMask = clear_subresource.aspectMask;
+                            region->srcSubresource.layerCount = 1u;
+
+                            region->dstSubresource.aspectMask = plane_aspects;
+                            region->dstSubresource.baseArrayLayer = l;
+                            region->dstSubresource.layerCount = 1;
+                            region->dstSubresource.mipLevel = m;
+
+                            region->dstOffset.x = clear_offset.x + x;
+                            region->dstOffset.y = clear_offset.y + y;
+                            region->dstOffset.z = clear_offset.z + z;
+
+                            region->extent.width = min(clear_extent.width - x, tile_extent.width);
+                            region->extent.height = min(clear_extent.height - y, tile_extent.height);
+                            region->extent.depth = min(clear_extent.depth - z, tile_extent.depth);
+
+                            if (vkd3d_format_is_compressed(clear_format))
+                                region->extent = vkd3d_compute_block_count(region->extent, clear_format);
+
+                            if (copy_info.regionCount == ARRAY_SIZE(regions))
+                            {
+                                VK_CALL(vkCmdCopyImage2(list->cmd.vk_command_buffer, &copy_info));
+                                copy_info.regionCount = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (copy_info.regionCount)
+            VK_CALL(vkCmdCopyImage2(list->cmd.vk_command_buffer, &copy_info));
+
+        image_subresource.aspectMask &= ~plane_aspects;
+    }
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_ClearTextureSubresources(d3d12_command_list_iface *iface,
         UINT num_descs, const D3D12_CLEAR_TEXTURE_DESC *clear_descs)
 {
-    FIXME("iface %p, num_descs %u, clear_descs %p stub!\n", iface, num_descs, clear_descs);
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    unsigned int i;
+
+    TRACE("iface %p, num_descs %u, clear_descs %p.\n", iface, num_descs, clear_descs);
+
+    d3d12_command_list_check_render_pass_validation(list, "FillBuffers called within a render pass.\n", true);
+    d3d12_command_list_flush_dgc_batch(list);
+    d3d12_command_list_begin_transfer(list);
+
+    d3d12_command_list_end_current_render_pass(list, true);
+    d3d12_command_list_end_transfer_batch(list, false);
+
+    /* Lots of possible cases to consider here.
+     * - Trivial cases where the image has a standard color or depth-stencil
+     *   format and where the format isn't altered can be forwarded directly
+     *   to vkCmdClear*Image.
+     * - If the image is view-compatible with the requested format, we can
+     *   trivially create the view and clear that. This is especially relevant
+     *   for planar images since we can't use vkCmdClearColorImage there.
+     * - If the image is block-compressed but supports storage views with
+     *   appropriately sized integer formats, we can still clear in-place
+     *   via a compute shader.
+     * - If all else fails, allocate a small temporary image, clear that to
+     *   the desired value, and copy the result to the actual destination
+     *   image.
+     */
+    d3d12_command_list_clear_texture_transition_images(list, num_descs, clear_descs, true);
+
+    for (i = 0; i < num_descs; i++)
+    {
+        switch (d3d12_command_list_determine_clear_texture_path(list, &clear_descs[i]))
+        {
+            case VKD3D_CLEAR_TEXTURE_PATH_DIRECT:
+                d3d12_command_list_clear_texture_direct(list, &clear_descs[i]);
+                break;
+
+            case VKD3D_CLEAR_TEXTURE_PATH_RENDER_TARGET:
+                d3d12_command_list_clear_texture_render_target(list, &clear_descs[i]);
+                break;
+
+            case VKD3D_CLEAR_TEXTURE_PATH_COMPUTE:
+                d3d12_command_list_clear_texture_compute(list, &clear_descs[i]);
+                break;
+
+            case VKD3D_CLEAR_TEXTURE_PATH_COPY:
+                d3d12_command_list_clear_texture_copy(list, &clear_descs[i]);
+                break;
+
+            case VKD3D_CLEAR_TEXTURE_PATH_UNSUPPORTED:
+                break;
+        }
+    }
+
+    d3d12_command_list_clear_texture_transition_images(list, num_descs, clear_descs, false);
 }
 
 static bool d3d12_command_list_fill_buffer_validate_desc(struct d3d12_command_list *list,
