@@ -3121,3 +3121,551 @@ void test_fill_buffers(void)
     ID3D12GraphicsCommandList12_Release(list12);
     destroy_test_context(&context);
 }
+
+static void test_clear_texture_subresources(D3D12_COMMAND_LIST_TYPE queue_type)
+{
+#define RT_FLAG D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+#define DS_FLAG D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
+#define UAV_FLAG D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+
+    unsigned int subsample_x, subsample_y, format_size;
+    D3D12_FEATURE_DATA_ASYNC_COMMANDS async_commands;
+    ID3D12Resource *resource, *resolve_resource;
+    struct test_context_desc context_desc;
+    D3D12_TEXTURE_BARRIER texture_barrier;
+    D3D12_HEAP_PROPERTIES heap_properties;
+    ID3D12DescriptorHeap *descriptor_heap;
+    ID3D12GraphicsCommandList12 *list12;
+    D3D12_CLEAR_TEXTURE_DESC clear_desc;
+    D3D12_RESOURCE_DESC1 resource_desc;
+    unsigned int i, p, m, l, x, y, z;
+    struct resource_readback rb;
+    struct test_context context;
+    D3D12_BARRIER_GROUP barrier;
+    unsigned int layers, depth;
+    bool use_box, cast_format;
+    ID3D12Device16 *device16;
+    HRESULT hr;
+
+    static const struct test_t
+    {
+        D3D12_RESOURCE_DIMENSION dimension;
+        DXGI_FORMAT format;
+        UINT width;
+        UINT height;
+        UINT depth;
+        UINT mips;
+        UINT samples;
+
+        DXGI_FORMAT clear_format;
+        UINT clear_subresource;
+        D3D12_BOX box;
+        D3D12_CLEAR_DATA clear_data;
+
+        UINT plane_count;
+        uint64_t expected_values[2];
+
+        UINT flags;
+    }
+    tests[] =
+    {
+        /* Trivial case, one subresource */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 1, DXGI_FORMAT_UNKNOWN, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 2, 3, 0, 10, 15, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u, 0 }, RT_FLAG | UAV_FLAG },
+
+        /* Multiple mips and array layers */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 2, 3, 0, 10, 15, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 2, 3, 0, 10, 15, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        /* Box with multiple mip levels is technically banned because all
+         * subresources must have the same size, but works on native anyway */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 2, 3, 0, 10, 15, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        /* Single subresource in multi-subresource image */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 11, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 8, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 11,
+                { 1, 2, 0, 3, 4, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        /* Format reinterpretation and typeless formats */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R32_UINT, UINT_MAX, {},
+                { .Uints = { 0xf00ba2 } }, 1, { 0x00f00ba2 }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_UINT,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, UINT_MAX, {},
+                { .Floats = { 3.0f } }, 1, { 0x40400000u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 1, DXGI_FORMAT_R32_UINT, UINT_MAX, {},
+                { .Uints = { 0xf00ba2 } }, 1, { 0x00f00ba2 }, RT_FLAG | UAV_FLAG },
+
+        /* Test 1D image */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE1D, DXGI_FORMAT_R16G16_UNORM,
+                32, 1, 1, 4, 1, DXGI_FORMAT_R16G16_UNORM, UINT_MAX, {},
+                { .Floats = { 0.33f, 0.66f } }, 1, { 0xa8f5547bu }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE1D, DXGI_FORMAT_R16G16_UNORM,
+                32, 1, 1, 4, 1, DXGI_FORMAT_R16G16_UNORM, UINT_MAX, {},
+                { .Floats = { 0.33f, 0.66f } }, 1, { 0xa8f5547bu }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE1D, DXGI_FORMAT_R16G16_UNORM,
+                32, 1, 1, 4, 1, DXGI_FORMAT_R16G16_UNORM, 0,
+                { 8, 0, 0, 22, 1, 1 },
+                { .Floats = { 0.33f, 0.66f } }, 1, { 0xa8f5547bu }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE1D, DXGI_FORMAT_R16G16_UNORM,
+                32, 1, 1, 4, 1, DXGI_FORMAT_R32_UINT, UINT_MAX, {},
+                { .Uints = { 0xdeadbeef } }, 1, { 0xdeadbeef }, RT_FLAG | UAV_FLAG },
+
+        /* Test 3D image */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE3D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 8, 4, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } }, 1, { 0xffa85400u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE3D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 8, 4, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } }, 1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE3D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 8, 4, 5, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 1,
+                { 3, 2, 1, 6, 4, 2 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } }, 1, { 0xffa85400u }, RT_FLAG | UAV_FLAG },
+
+        /* Compressed formats */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC1_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC1_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC1_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC1_UNORM, UINT_MAX,
+                { 8, 12, 0, 44, 28, 1 },
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC2_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC2_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull, 0xffeeddccbbaa9988ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC3_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC3_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull, 0xffeeddccbbaa9988ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC4_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC4_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC5_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC5_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull, 0xffeeddccbbaa9988ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC6H_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC6H_UF16, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull, 0xffeeddccbbaa9988ull }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC7_TYPELESS,
+                64, 32, 1, 1, 1, DXGI_FORMAT_BC7_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull, 0xffeeddccbbaa9988ull }, 0u },
+
+        /* Depth and depth-stencil formats */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D32_FLOAT, UINT_MAX, {},
+                { .Floats = { 0.5f } }, 1, { 0x3f000000 }, DS_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R24G8_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D24_UNORM_S8_UINT, UINT_MAX, {},
+                { .Uints = { 0x3f800000, 0xfe } }, 2, { 0xffffff, 0xfe }, DS_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D16_UNORM, UINT_MAX, {},
+                { .Floats = { 0.66f } }, 1, { 0xa8f5 }, DS_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R24G8_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D24_UNORM_S8_UINT, 0, {},
+                { .Uints = { 0x3f800000, 0xfe } }, 2, { 0xffffff, 0 }, DS_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R24G8_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D24_UNORM_S8_UINT, 1, {},
+                { .Uints = { 0x3f800000, 0xfe } }, 2, { 0, 0xfe }, DS_FLAG },
+
+        /* Multisampled images */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 4, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX, {},
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 4, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 1, 2, 0, 5, 8, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, RT_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                16, 16, 1, 1, 4, DXGI_FORMAT_R32_UINT, UINT_MAX, {},
+                { .Uints = { 0xdeadbeef } }, 1, { 0xdeadbeef }, RT_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_TYPELESS,
+                16, 16, 1, 1, 1, DXGI_FORMAT_D32_FLOAT, UINT_MAX, {},
+                { .Floats = { 0.5f } }, 1, { 0x3f000000 }, DS_FLAG },
+
+        /* Test planar format quirks. */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_NV12,
+                40, 30, 1, 1, 1, DXGI_FORMAT_NV12, UINT_MAX, {},
+                { .Uints = { 0x11, 0x22, 0x33 } }, 2, { 0x11, 0x3322 }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_NV12,
+                40, 30, 1, 1, 1, DXGI_FORMAT_NV12, 0,
+                { 20, 10, 0, 36, 22, 1 },
+                { .Uints = { 0x11, 0x22, 0x33 } }, 2, { 0x11, 0 }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_NV12,
+                40, 30, 1, 1, 1, DXGI_FORMAT_NV12, 1,
+                { 20, 10, 0, 36, 22, 1 },
+                { .Uints = { 0x11, 0x22, 0x33 } }, 2, { 0, 0x3322 }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_NV12,
+                40, 30, 1, 1, 1, DXGI_FORMAT_NV12, UINT_MAX, {},
+                { .Uints = { 0x11, 0x22, 0x33 } }, 2, { 0x11, 0x3322 }, RT_FLAG | UAV_FLAG },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_NV12,
+                40, 30, 1, 1, 1, DXGI_FORMAT_NV12, UINT_MAX,
+                { 20, 10, 0, 36, 22, 1 },
+                { .Uints = { 0x11, 0x22, 0x33 } }, 2, { 0x11, 0x3322 }, 0u },
+
+        /* Exercise tiled copy path on large images */
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM,
+                512, 512, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, UINT_MAX,
+                { 16, 8, 0, 496, 504, 1 },
+                { .Floats = { 0.0f, 0.33f, 0.66f, 1.0f } },
+                1, { 0xffa85400u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE3D, DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                128, 128, 128, 1, 1, DXGI_FORMAT_R8G8B8A8_UINT, UINT_MAX, {},
+                { .Uints = { 1, 2, 3, 4 } }, 1, { 0x04030201u }, 0u },
+
+        { D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_BC1_TYPELESS,
+                1024, 768, 1, 1, 1, DXGI_FORMAT_BC1_UNORM, UINT_MAX, {},
+                { .Bytes = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff} },
+                1, { 0x7766554433221100ull }, 0u },
+    };
+
+    if (queue_type == D3D12_COMMAND_LIST_TYPE_COMPUTE)
+    {
+        if (!init_compute_test_context(&context))
+            return;
+    }
+    else
+    {
+        memset(&context_desc, 0, sizeof(context_desc));
+        context_desc.no_pipeline = true;
+        context_desc.no_render_target = true;
+        context_desc.no_root_signature = true;
+
+        if (!init_test_context(&context, &context_desc))
+            return;
+    }
+
+    memset(&async_commands, 0, sizeof(async_commands));
+    hr = ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_ASYNC_COMMANDS, &async_commands, sizeof(async_commands));
+
+    if (FAILED(hr) || async_commands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NOT_SUPPORTED)
+    {
+        skip("Async commands not supported.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    descriptor_heap = create_gpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096);
+
+    hr = ID3D12Device_QueryInterface(context.device, &IID_ID3D12Device16, (void **)&device16);
+    ok(hr == S_OK, "Failed to query ID3D12Device16, hr %d.\n", (int)hr);
+
+    hr = ID3D12GraphicsCommandList_QueryInterface(context.list, &IID_ID3D12GraphicsCommandList12, (void **)&list12);
+    ok(hr == S_OK, "Failed to query ID3D12GraphicsCommandList12, hr %d.\n", (int)hr);
+
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.NumBarriers = 1u;
+    barrier.Type = D3D12_BARRIER_TYPE_TEXTURE;
+    barrier.pTextureBarriers = &texture_barrier;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        const struct test_t *test = &tests[i];
+
+        /* Compute queue can technicaly clear MSAA, but we have no way to
+         * resolve the image without a custom shader, so don't bother */
+        if (test->samples > 1u && queue_type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+            continue;
+
+        vkd3d_test_set_context("Test %u", i);
+
+        /* Clear format needs to be compatible with resource format */
+        cast_format = test->clear_format && test->clear_format != test->format &&
+                !format_is_typeless(test->format);
+
+        memset(&heap_properties, 0, sizeof(heap_properties));
+        heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+        memset(&resource_desc, 0, sizeof(resource_desc));
+        resource_desc.Dimension = test->dimension;
+        resource_desc.Format = test->format;
+        resource_desc.Width = test->width;
+        resource_desc.Height = test->height;
+        resource_desc.DepthOrArraySize = test->depth;
+        resource_desc.MipLevels = test->mips;
+        resource_desc.SampleDesc.Count = test->samples;
+        resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        resource_desc.Flags = test->flags;
+
+        hr = ID3D12Device16_CreateCommittedResource3(device16, &heap_properties,
+                D3D12_HEAP_FLAG_NONE, &resource_desc, D3D12_BARRIER_LAYOUT_COPY_DEST,
+                NULL, NULL, cast_format ? 1 : 0, cast_format ? &test->clear_format : NULL,
+                &IID_ID3D12Resource, (void **)&resource);
+        ok(hr == S_OK, "Failed to create resource, hr %#x.\n", (int)hr);
+
+        if (FAILED(hr))
+            continue;
+
+        if (test->samples > 1u)
+        {
+            resource_desc.SampleDesc.Count = 1;
+
+            hr = ID3D12Device16_CreateCommittedResource3(device16, &heap_properties,
+                    D3D12_HEAP_FLAG_NONE, &resource_desc, D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
+                    NULL, NULL, 0, NULL, &IID_ID3D12Resource, (void **)&resolve_resource);
+            ok(hr == S_OK, "Failed to create resolve resource, hr %#x.\n", (int)hr);
+        }
+        else
+        {
+            resolve_resource = resource;
+        }
+
+        use_box = test->box.back != 0;
+
+        memset(&clear_desc, 0, sizeof(clear_desc));
+        clear_desc.pTexture = resource;
+        clear_desc.Format = test->clear_format;
+        clear_desc.SubresourceIndex = test->clear_subresource;
+        clear_desc.ClearValue = test->clear_data;
+
+        if (use_box)
+            clear_desc.pRegion = &test->box;
+
+        ID3D12GraphicsCommandList12_SetDescriptorHeaps(list12, 1, &descriptor_heap);
+        ID3D12GraphicsCommandList12_ClearTextureSubresources(list12, 1, &clear_desc);
+
+        memset(&texture_barrier, 0, sizeof(texture_barrier));
+        texture_barrier.pResource = resource;
+        texture_barrier.Subresources.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        texture_barrier.SyncBefore = D3D12_BARRIER_SYNC_COPY;
+        texture_barrier.AccessBefore = D3D12_BARRIER_ACCESS_COPY_DEST;
+        texture_barrier.LayoutBefore = D3D12_BARRIER_LAYOUT_COPY_DEST;
+
+        if (test->samples > 1u)
+        {
+            texture_barrier.SyncAfter = D3D12_BARRIER_SYNC_RESOLVE;
+            texture_barrier.AccessAfter = D3D12_BARRIER_ACCESS_RESOLVE_SOURCE;
+            texture_barrier.LayoutAfter = D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE;
+
+            ID3D12GraphicsCommandList12_Barrier(list12, 1, &barrier);
+
+            for (z = 0; z < test->depth; z++)
+            {
+                D3D12_RESOLVE_MODE resolve_mode = format_is_depth_stencil(test->format)
+                        ? D3D12_RESOLVE_MODE_MIN : D3D12_RESOLVE_MODE_AVERAGE;
+
+                ID3D12GraphicsCommandList12_ResolveSubresourceRegion(list12, resolve_resource, z,
+                        0, 0, resource, z, NULL, test->format, resolve_mode);
+            }
+
+            texture_barrier.pResource = resolve_resource;
+            texture_barrier.SyncBefore = D3D12_BARRIER_SYNC_RESOLVE;
+            texture_barrier.AccessBefore = D3D12_BARRIER_ACCESS_RESOLVE_DEST;
+            texture_barrier.LayoutBefore = D3D12_BARRIER_LAYOUT_RESOLVE_DEST;
+        }
+
+        texture_barrier.SyncAfter = D3D12_BARRIER_SYNC_COPY;
+        texture_barrier.AccessAfter = D3D12_BARRIER_ACCESS_COPY_SOURCE;
+        texture_barrier.LayoutAfter = D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+
+        ID3D12GraphicsCommandList12_Barrier(list12, 1, &barrier);
+
+        layers = test->dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : test->depth;
+
+        for (p = 0; p < test->plane_count; p++)
+        {
+            format_size = format_size_planar(test->clear_format ? test->clear_format : test->format, p);
+            format_subsample_log2(test->format, p, &subsample_x, &subsample_y);
+
+            subsample_x = (1u << subsample_x) * format_block_width(test->format);
+            subsample_y = (1u << subsample_y) * format_block_height(test->format);
+
+            for (l = 0; l < layers; l++)
+            {
+                for (m = 0; m < test->mips; m++)
+                {
+                    uint32_t subresource_idx = m + test->mips * (l + p * layers);
+
+                    depth = test->dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                            ? max(test->depth >> m, 1u) : 1u;
+
+                    get_texture_readback_with_command_list(resolve_resource, subresource_idx,
+                            &rb, context.queue, context.list);
+
+                    for (z = 0; z < depth; z++)
+                    {
+                        for (y = 0; y < max(test->height / (subsample_y << m), 1u); y++)
+                        {
+                            for (x = 0; x < max(test->width / (subsample_x << m), 1u); x++)
+                            {
+                                const struct uvec4 *got_vec4;
+                                struct uvec4 expected_vec4;
+                                uint64_t expected;
+                                uint64_t got;
+
+                                expected = test->expected_values[p];
+
+                                expected_vec4.x = (uint32_t)test->expected_values[0];
+                                expected_vec4.y = (uint32_t)(test->expected_values[0] >> 32);
+                                expected_vec4.z = (uint32_t)test->expected_values[1];
+                                expected_vec4.w = (uint32_t)(test->expected_values[1] >> 32);
+
+                                switch (format_size)
+                                {
+                                    case 1: got = get_readback_uint8(&rb, x, y); break;
+                                    case 2: got = get_readback_uint16(&rb, x, y); break;
+                                    case 4: got = get_readback_uint(&rb, x, y, z); break;
+                                    case 8: got = get_readback_uint64(&rb, x, y); break;
+                                    case 16: got_vec4 = get_readback_uvec4(&rb, x, y); break;
+                                    default: ok(0, "Invalid format size.\n");
+                                }
+
+                                if (use_box && (x < (test->box.left / subsample_x) || x >= (test->box.right / subsample_x) ||
+                                        y < (test->box.top / subsample_y) || y >= (test->box.bottom / subsample_y) ||
+                                        z < test->box.front || z >= test->box.back))
+                                    expected = 0;
+
+                                if (test->clear_subresource != UINT_MAX && test->clear_subresource != subresource_idx)
+                                    expected = 0;
+
+                                if (format_size < 16)
+                                {
+                                    /* NV doesnt currently understand DXGI_FORMAT_UNKNOWN */
+                                    bug_if(is_nvidia_windows_device(context.device) && !test->clear_format)
+                                    ok(got == expected, "Got %"PRIx64", expected %"PRIx64" at (%u,%u,%u), "
+                                            "plane %u, mip %u, layer %u (subresource %u).\n",
+                                            got, expected, x, y, z, p, m, l, subresource_idx);
+                                }
+                                else
+                                {
+                                    ok(!memcmp(got_vec4, &expected_vec4, sizeof(*got_vec4)),
+                                            "Got (%#x,%#x,%#x,%#x), expected (%#x,%#x,%#x,%#x) at (%u,%u,%u), "
+                                            "plane %u, mip %u, layer %u (subresource %u).\n",
+                                            got_vec4->x, got_vec4->y, got_vec4->z, got_vec4->w,
+                                            expected_vec4.x, expected_vec4.y, expected_vec4.z, expected_vec4.w,
+                                            x, y, z, p, m, l, subresource_idx);
+                                }
+
+                                /* Avoid spam if something doesn't work */
+                                if (got != expected)
+                                    goto skip_subresource;
+                            }
+                        }
+                    }
+
+skip_subresource:
+                    release_resource_readback(&rb);
+                    reset_command_list(context.list, context.allocator);
+                }
+            }
+        }
+
+        if (resolve_resource != resource)
+            ID3D12Resource_Release(resolve_resource);
+
+        ID3D12Resource_Release(resource);
+    }
+    vkd3d_test_set_context(NULL);
+
+    ID3D12DescriptorHeap_Release(descriptor_heap);
+    ID3D12GraphicsCommandList12_Release(list12);
+    ID3D12Device16_Release(device16);
+
+    destroy_test_context(&context);
+#undef RT_FLAG
+#undef DS_FLAG
+#undef UAV_FLAG
+}
+
+void test_clear_texture_subresources_graphics(void)
+{
+    test_clear_texture_subresources(D3D12_COMMAND_LIST_TYPE_DIRECT);
+}
+
+void test_clear_texture_subresources_compute(void)
+{
+    test_clear_texture_subresources(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+}

@@ -3931,7 +3931,7 @@ struct test_context_copy
     ID3D12CommandQueue *copy_queue;
 };
 
-static bool init_copy_test_context(struct test_context_copy *context, D3D12_COMMAND_LIST_TYPE type)
+bool init_copy_test_context(struct test_context_copy *context, D3D12_COMMAND_LIST_TYPE type)
 {
     D3D12_COMMAND_QUEUE_DESC copy_queue_desc;
     struct test_context_desc context_desc;
