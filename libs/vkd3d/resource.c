@@ -1186,7 +1186,7 @@ static HRESULT vkd3d_get_image_create_info(struct d3d12_device *device,
     return S_OK;
 }
 
-static HRESULT vkd3d_create_image(struct d3d12_device *device,
+HRESULT vkd3d_create_image(struct d3d12_device *device,
         const D3D12_HEAP_PROPERTIES *heap_properties,
         const D3D12_RESOURCE_DESC2 *desc, struct d3d12_resource *resource,
         UINT num_castable_formats, const DXGI_FORMAT *castable_formats,
@@ -1220,7 +1220,8 @@ static HRESULT vkd3d_create_image(struct d3d12_device *device,
                 VK_OBJECT_TYPE_IMAGE, (uint64_t)*vk_image, &info);
     }
 
-    resource->format_compatibility_list = create_info.format_compat_list;
+    if (resource)
+        resource->format_compatibility_list = create_info.format_compat_list;
 
     return hresult_from_vk_result(vr);
 }
