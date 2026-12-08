@@ -2748,6 +2748,7 @@ struct d3d12_command_allocator_scratch_pool
 enum vkd3d_scratch_pool_kind
 {
     VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE = 0,
+    VKD3D_SCRATCH_POOL_KIND_IMAGE,
     VKD3D_SCRATCH_POOL_KIND_INDIRECT_PREPROCESS,
     VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD,
     VKD3D_SCRATCH_POOL_KIND_COUNT
@@ -2790,6 +2791,10 @@ struct d3d12_command_allocator
     VkBufferView *buffer_views;
     size_t buffer_views_size;
     size_t buffer_view_count;
+
+    VkImage *images;
+    size_t images_size;
+    size_t image_count;
 
     struct d3d12_pipeline_state **pipelines;
     size_t pipelines_size;
@@ -2843,6 +2848,7 @@ void d3d12_command_list_decay_tracked_state(struct d3d12_command_list *list);
 
 struct vkd3d_scratch_allocation
 {
+    VkDeviceMemory memory;
     VkBuffer buffer;
     VkDeviceSize offset;
     VkDeviceAddress va;

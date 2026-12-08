@@ -2659,6 +2659,12 @@ static void d3d12_command_allocator_free_resources(struct d3d12_command_allocato
     }
     allocator->view_count = 0;
 
+    for (i = 0; i < allocator->image_count; ++i)
+    {
+        VK_CALL(vkDestroyImage(device->vk_device, allocator->images[i], NULL));
+    }
+    allocator->image_count = 0;
+
     for (i = 0; i < allocator->pipelines_count; i++)
     {
         d3d12_pipeline_state_dec_ref(allocator->pipelines[i]);
@@ -3263,9 +3269,15 @@ bool d3d12_command_allocator_allocate_scratch_memory(struct d3d12_command_alloca
         {
             scratch->offset = aligned_offset + aligned_size;
 
+            allocation->memory = scratch->allocation.device_allocation.vk_memory;
             allocation->buffer = scratch->allocation.resource.vk_buffer;
             allocation->offset = scratch->allocation.offset + aligned_offset;
-            allocation->va = scratch->allocation.resource.va + aligned_offset;
+
+            if (scratch->allocation.resource.va)
+                allocation->va = scratch->allocation.resource.va + aligned_offset;
+            else
+                allocation->va = 0u;
+
             if (scratch->allocation.cpu_address)
                 allocation->host_ptr = void_ptr_offset(scratch->allocation.cpu_address, aligned_offset);
             else
@@ -3291,11 +3303,66 @@ bool d3d12_command_allocator_allocate_scratch_memory(struct d3d12_command_alloca
     pool->scratch_buffer_count += 1;
     scratch->offset = aligned_size;
 
+    allocation->memory = scratch->allocation.device_allocation.vk_memory;
     allocation->buffer = scratch->allocation.resource.vk_buffer;
     allocation->offset = scratch->allocation.offset;
     allocation->va = scratch->allocation.resource.va;
     allocation->host_ptr = scratch->allocation.cpu_address;
     return true;
+}
+
+VkImage d3d12_command_allocator_create_scratch_image(struct d3d12_command_allocator *allocator,
+        const D3D12_RESOURCE_DESC2 *image_desc)
+{
+    const struct vkd3d_vk_device_procs *vk_procs = &allocator->device->vk_procs;
+    VkMemoryRequirements memory_requirements;
+    struct vkd3d_scratch_allocation scratch;
+    D3D12_HEAP_PROPERTIES heap_properties;
+    VkBindImageMemoryInfo bind_info;
+    VkImage vk_image;
+    VkResult vr;
+    HRESULT hr;
+
+    memset(&heap_properties, 0, sizeof(heap_properties));
+    heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    hr = vkd3d_create_image(allocator->device, &heap_properties,
+            image_desc, NULL, 0, NULL, &vk_image);
+
+    if (FAILED(hr))
+        return VK_NULL_HANDLE;
+
+    /* Register the image so it gets destroyed when no longer needed */
+    if (!vkd3d_array_reserve((void**)&allocator->images, &allocator->images_size,
+            allocator->image_count + 1u, sizeof(*allocator->images)))
+    {
+        ERR("Failed to add scratch image.\n");
+        VK_CALL(vkDestroyImage(allocator->device->vk_device, vk_image, NULL));
+        return VK_NULL_HANDLE;
+    }
+
+    allocator->images[allocator->image_count++] = vk_image;
+
+    VK_CALL(vkGetImageMemoryRequirements(allocator->device->vk_device, vk_image, &memory_requirements));
+
+    if (!d3d12_command_allocator_allocate_scratch_memory(allocator, VKD3D_SCRATCH_POOL_KIND_IMAGE,
+            memory_requirements.size, memory_requirements.alignment, memory_requirements.memoryTypeBits,
+            &scratch))
+        return VK_NULL_HANDLE;
+
+    memset(&bind_info, 0, sizeof(bind_info));
+    bind_info.sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO;
+    bind_info.image = vk_image;
+    bind_info.memory = scratch.memory;
+    bind_info.memoryOffset = scratch.offset;
+
+    if ((vr = VK_CALL(vkBindImageMemory2(allocator->device->vk_device, 1, &bind_info))))
+    {
+        ERR("Failed to bind scratch image, vr %d.\n", vr);
+        return VK_NULL_HANDLE;
+    }
+
+    return vk_image;
 }
 
 static struct vkd3d_query_pool *d3d12_command_allocator_get_active_query_pool_from_type_index(

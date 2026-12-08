@@ -3458,20 +3458,25 @@ static HRESULT d3d12_device_create_scratch_buffer(struct d3d12_device *device, e
 
     TRACE("device %p, size %llu, scratch %p.\n", device, (unsigned long long)size, scratch);
 
-    if (kind == VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE)
+    if (kind == VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE || kind == VKD3D_SCRATCH_POOL_KIND_IMAGE)
     {
         struct vkd3d_allocate_heap_memory_info alloc_info;
 
-        /* We only care about memory types for INDIRECT_PREPROCESS. */
-        assert(memory_types == ~0u);
+        /* We only care about buffer memory types for INDIRECT_PREPROCESS. */
+        assert(memory_types == ~0u || kind == VKD3D_SCRATCH_POOL_KIND_IMAGE);
 
         memset(&alloc_info, 0, sizeof(alloc_info));
         alloc_info.heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
         alloc_info.heap_desc.SizeInBytes = size;
         alloc_info.heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-        alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+        alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
         alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH;
         alloc_info.vk_memory_priority = vkd3d_convert_to_vk_prio(D3D12_RESIDENCY_PRIORITY_NORMAL);
+
+        if (kind == VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE)
+            alloc_info.heap_desc.Flags |= D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        else
+            alloc_info.heap_desc.Flags |= D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
 
         if (FAILED(hr = vkd3d_allocate_heap_memory(device, &device->memory_allocator,
                 &alloc_info, &scratch->allocation)))
