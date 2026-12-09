@@ -11218,125 +11218,163 @@ static bool vk_image_copy_subresource_can_fuse_aspects(
             orig_copy->dstSubresource.aspectMask == orig_copy->srcSubresource.aspectMask;
 }
 
-static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command_list_iface *iface,
-        const D3D12_TEXTURE_COPY_LOCATION *dst, UINT dst_x, UINT dst_y, UINT dst_z,
-        const D3D12_TEXTURE_COPY_LOCATION *src, const D3D12_BOX *src_box)
+static void STDMETHODCALLTYPE d3d12_command_list_copy_texture_region_impl(struct d3d12_command_list *list,
+        const D3D12_TEXTURE_COPY_LOCATION *dst, const D3D12_TEXTURE_COPY_LOCATION *src,
+        unsigned int region_count, const D3D12_TEXTURE_COPY_REGION *regions, bool sync_hazards)
 {
-    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct vkd3d_image_copy_info copy_info;
+    D3D12_TEXTURE_COPY_REGION region;
     VkImageCopy2 *fused_aspect_info;
     VkImageAspectFlags fused_aspect;
+    size_t i, j;
     bool alias;
-    size_t i;
 
-    TRACE("iface %p, dst %p, dst_x %u, dst_y %u, dst_z %u, src %p, src_box %p.\n",
-            iface, dst, dst_x, dst_y, dst_z, src, src_box);
+    if (!region_count)
+    {
+        memset(&region, 0, sizeof(region));
+
+        region_count = 1;
+        regions = &region;
+    }
 
     d3d12_command_list_check_render_pass_validation(list, "CopyTextureRegion called within a render pass.\n", true);
     d3d12_command_list_flush_dgc_batch(list);
     d3d12_command_list_begin_transfer(list);
 
-    if (src_box && !validate_d3d12_box(src_box))
+    for (j = 0; j < region_count; j++)
     {
-        WARN("Empty box %s.\n", debug_d3d12_box(src_box));
-        return;
-    }
-
-    if (!d3d12_command_list_init_copy_texture_region(list, dst, dst_x, dst_y, dst_z, src, src_box, &copy_info))
-        return;
-
-    d3d12_command_list_ensure_transfer_batch(list, copy_info.batch_type);
-
-    list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW;
-
-    alias = false;
-    fused_aspect_info = NULL;
-    fused_aspect = 0;
-
-    /* Buffer aliasing is resolved during the copy with mark_copy_buffer_write. */
-    if (copy_info.batch_type != VKD3D_BATCH_TYPE_COPY_IMAGE_TO_BUFFER)
-    {
-        for (i = 0; !alias && i < list->transfer_batch.batch_len; i++)
+        if (regions[j].pSourceBox && !validate_d3d12_box(regions[j].pSourceBox))
         {
-            struct vkd3d_image_copy_info *other_info = &list->transfer_batch.batch[i];
-            const VkImageSubresourceLayers *subres, *other_subres;
+            WARN("Empty box %s.\n", debug_d3d12_box(regions[j].pSourceBox));
+            return;
+        }
 
-            switch (copy_info.batch_type)
+        if (!d3d12_command_list_init_copy_texture_region(list, dst,
+                regions[j].DestX, regions[j].DestY, regions[j].DestZ, src,
+                regions[j].pSourceBox, &copy_info))
+            return;
+
+        d3d12_command_list_ensure_transfer_batch(list, copy_info.batch_type);
+
+        list->cmd.estimated_cost += VKD3D_COMMAND_COST_LOW;
+
+        /* Fuse depth-stencil copies as necessary */
+        fused_aspect_info = NULL;
+        fused_aspect = 0;
+
+        if (copy_info.batch_type == VKD3D_BATCH_TYPE_COPY_IMAGE)
+        {
+            for (i = 0; i < list->transfer_batch.batch_len; i++)
             {
-                case VKD3D_BATCH_TYPE_COPY_BUFFER_TO_IMAGE:
-                    /* Test for destination aliasing as D3D12 requires serialization on overlapping copies (WAW hazard). */
-                    subres = &copy_info.copy.buffer_image.imageSubresource;
-                    other_subres = &other_info->copy.buffer_image.imageSubresource;
-                    assert(subres->layerCount == 1 && other_subres->layerCount == 1);
-                    alias = vk_image_copy_subresource_overlaps(copy_info.dst.pResource, subres,
-                            other_info->dst.pResource, other_subres) &&
-                            vk_offset_extent_region_overlaps(
-                                copy_info.copy.buffer_image.imageOffset,
-                                copy_info.copy.buffer_image.imageExtent,
-                                other_info->copy.buffer_image.imageOffset,
-                                other_info->copy.buffer_image.imageExtent);
-                    break;
-                case VKD3D_BATCH_TYPE_COPY_IMAGE:
-                    if (!fused_aspect_info && vk_image_copy_subresource_can_fuse_aspects(
-                            copy_info.dst.pResource, copy_info.src.pResource, &copy_info.copy.image,
-                            other_info->dst.pResource, other_info->src.pResource, &other_info->copy.image))
-                    {
-                        fused_aspect_info = &other_info->copy.image;
-                        fused_aspect = copy_info.copy.image.dstSubresource.aspectMask;
-                    }
+                struct vkd3d_image_copy_info *other_info = &list->transfer_batch.batch[i];
 
-                    /* Test for destination aliasing as D3D12 requires serialization on overlapping copies (WAW hazards). */
-                    alias = vk_image_copy_subresource_overlaps(
-                                copy_info.dst.pResource, &copy_info.copy.image.dstSubresource,
-                                other_info->dst.pResource, &other_info->copy.image.dstSubresource) &&
-                            vk_offset_extent_region_overlaps(
-                                copy_info.copy.image.dstOffset,
-                                copy_info.copy.image.extent,
-                                other_info->copy.image.dstOffset,
-                                other_info->copy.image.extent);
+                if (!fused_aspect_info && vk_image_copy_subresource_can_fuse_aspects(
+                        copy_info.dst.pResource, copy_info.src.pResource, &copy_info.copy.image,
+                        other_info->dst.pResource, other_info->src.pResource, &other_info->copy.image))
+                {
+                    fused_aspect_info = &other_info->copy.image;
+                    fused_aspect = copy_info.copy.image.dstSubresource.aspectMask;
+                }
+            }
+        }
 
-                    /* See rationale in d3d12_command_list_before_copy_texture_region. */
-                    if (!alias && list->transfer_batch.read_after_write_hazard_stages)
-                    {
+        /* Buffer aliasing is resolved during the copy with mark_copy_buffer_write. */
+        alias = false;
+
+        if (sync_hazards && copy_info.batch_type != VKD3D_BATCH_TYPE_COPY_IMAGE_TO_BUFFER)
+        {
+            for (i = 0; !alias && i < list->transfer_batch.batch_len; i++)
+            {
+                struct vkd3d_image_copy_info *other_info = &list->transfer_batch.batch[i];
+                const VkImageSubresourceLayers *subres, *other_subres;
+
+                switch (copy_info.batch_type)
+                {
+                    case VKD3D_BATCH_TYPE_COPY_BUFFER_TO_IMAGE:
+                        /* Test for destination aliasing as D3D12 requires serialization on overlapping copies (WAW hazard). */
+                        subres = &copy_info.copy.buffer_image.imageSubresource;
+                        other_subres = &other_info->copy.buffer_image.imageSubresource;
+                        assert(subres->layerCount == 1 && other_subres->layerCount == 1);
+                        alias = vk_image_copy_subresource_overlaps(copy_info.dst.pResource, subres,
+                                other_info->dst.pResource, other_subres) &&
+                                vk_offset_extent_region_overlaps(
+                                    copy_info.copy.buffer_image.imageOffset,
+                                    copy_info.copy.buffer_image.imageExtent,
+                                    other_info->copy.buffer_image.imageOffset,
+                                    other_info->copy.buffer_image.imageExtent);
+                        break;
+                    case VKD3D_BATCH_TYPE_COPY_IMAGE:
+                        /* Test for destination aliasing as D3D12 requires serialization on overlapping copies (WAW hazards). */
                         alias = vk_image_copy_subresource_overlaps(
-                                    copy_info.src.pResource, &copy_info.copy.image.srcSubresource,
+                                    copy_info.dst.pResource, &copy_info.copy.image.dstSubresource,
                                     other_info->dst.pResource, &other_info->copy.image.dstSubresource) &&
                                 vk_offset_extent_region_overlaps(
-                                    copy_info.copy.image.srcOffset,
+                                    copy_info.copy.image.dstOffset,
                                     copy_info.copy.image.extent,
                                     other_info->copy.image.dstOffset,
                                     other_info->copy.image.extent);
-                    }
-                    break;
-                default:
-                    assert(false);
-                    return;
+
+                        /* See rationale in d3d12_command_list_before_copy_texture_region. */
+                        if (!alias && list->transfer_batch.read_after_write_hazard_stages)
+                        {
+                            alias = vk_image_copy_subresource_overlaps(
+                                        copy_info.src.pResource, &copy_info.copy.image.srcSubresource,
+                                        other_info->dst.pResource, &other_info->copy.image.dstSubresource) &&
+                                    vk_offset_extent_region_overlaps(
+                                        copy_info.copy.image.srcOffset,
+                                        copy_info.copy.image.extent,
+                                        other_info->copy.image.dstOffset,
+                                        other_info->copy.image.extent);
+                        }
+                        break;
+                    default:
+                        assert(false);
+                        return;
+                }
             }
         }
-    }
 
-    if (alias)
-    {
-        d3d12_command_list_end_transfer_batch(list, false);
-        /* end_transfer_batch resets the batch_type to NONE, so we need to restore it here. */
-        list->transfer_batch.batch_type = copy_info.batch_type;
-        fused_aspect_info = NULL;
-    }
+        if (alias)
+        {
+            d3d12_command_list_end_transfer_batch(list, false);
+            /* end_transfer_batch resets the batch_type to NONE, so we need to restore it here. */
+            list->transfer_batch.batch_type = copy_info.batch_type;
+            fused_aspect_info = NULL;
+        }
 
-    if (fused_aspect_info)
-    {
-        fused_aspect_info->dstSubresource.aspectMask |= fused_aspect;
-        fused_aspect_info->srcSubresource.aspectMask |= fused_aspect;
-    }
-    else
-    {
-        list->transfer_batch.batch[list->transfer_batch.batch_len++] = copy_info;
-    }
+        if (fused_aspect_info)
+        {
+            fused_aspect_info->dstSubresource.aspectMask |= fused_aspect;
+            fused_aspect_info->srcSubresource.aspectMask |= fused_aspect;
+        }
+        else
+        {
+            list->transfer_batch.batch[list->transfer_batch.batch_len++] = copy_info;
+        }
 
-    d3d12_command_list_end_transfer_batch_if_trivial(list);
+        d3d12_command_list_end_transfer_batch_if_trivial(list);
 
-    VKD3D_BREADCRUMB_FLUSH_BATCHES(list);
-    VKD3D_BREADCRUMB_COMMAND(COPY);
+        VKD3D_BREADCRUMB_FLUSH_BATCHES(list);
+        VKD3D_BREADCRUMB_COMMAND(COPY);
+    }
+}
+
+static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command_list_iface *iface,
+        const D3D12_TEXTURE_COPY_LOCATION *dst, UINT dst_x, UINT dst_y, UINT dst_z,
+        const D3D12_TEXTURE_COPY_LOCATION *src, const D3D12_BOX *src_box)
+{
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    D3D12_TEXTURE_COPY_REGION region;
+
+    TRACE("iface %p, dst %p, dst_x %u, dst_y %u, dst_z %u, src %p, src_box %p.\n",
+            iface, dst, dst_x, dst_y, dst_z, src, src_box);
+
+    region.DestX = dst_x;
+    region.DestY = dst_y;
+    region.DestZ = dst_z;
+    region.pSourceBox = src_box;
+
+    d3d12_command_list_copy_texture_region_impl(list, dst, src, 1, &region, true);
 }
 
 static void d3d12_command_list_copy_resource_impl(struct d3d12_command_list *list,
@@ -23497,7 +23535,51 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegions(d3d12_command
 static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegions(d3d12_command_list_iface *iface,
         UINT num_descs, const D3D12_TEXTURE_COPY_DESC *descs)
 {
-    FIXME("iface %p, num_descs %u, descs %p stub!\n", iface, num_descs, descs);
+    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    D3D12_TEXTURE_COPY_LOCATION dst, src;
+    unsigned int i;
+
+    TRACE("iface %p, num_descs %u, descs %p.\n", iface, num_descs, descs);
+
+    for (i = 0; i < num_descs; i++)
+    {
+        const D3D12_TEXTURE_COPY_DESC *desc = &descs[i];
+
+        switch (desc->Type)
+        {
+            case D3D12_TEXTURE_COPY_DESC_TYPE_TEXTURE_TO_TEXTURE:
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dst.pResource = desc->TextureTextureCopy.pDest;
+                dst.SubresourceIndex = desc->TextureTextureCopy.DestSubresourceIndex;
+
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                src.pResource = desc->TextureTextureCopy.pSource;
+                src.SubresourceIndex = desc->TextureTextureCopy.SourceSubresourceIndex;
+                break;
+
+            case D3D12_TEXTURE_COPY_DESC_TYPE_BUFFER_TO_TEXTURE:
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dst.pResource = desc->BufferTextureCopy.pTexture;
+                dst.SubresourceIndex = desc->BufferTextureCopy.SubresourceIndex;
+
+                src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                src.pResource = desc->BufferTextureCopy.pBuffer;
+                src.PlacedFootprint = desc->BufferTextureCopy.PlacedFootprint;
+                break;
+
+            case D3D12_TEXTURE_COPY_DESC_TYPE_TEXTURE_TO_BUFFER:
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                dst.pResource = desc->BufferTextureCopy.pBuffer;
+                dst.PlacedFootprint = desc->BufferTextureCopy.PlacedFootprint;
+
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                src.pResource = desc->BufferTextureCopy.pTexture;
+                src.SubresourceIndex = desc->BufferTextureCopy.SubresourceIndex;
+                break;
+        }
+
+        d3d12_command_list_copy_texture_region_impl(list, &dst, &src, desc->NumRegions, desc->pCopyRegions, false);
+    }
 }
 
 static void STDMETHODCALLTYPE d3d12_command_list_CopyResources(d3d12_command_list_iface *iface,
